@@ -19,7 +19,7 @@ from StyleFormatter import SetGlobalStyle, SetObjectStyle
 
 TH1.AddDirectory(False)
 
-def minimise_chi2(config, ptmins, ptmaxs, hRawYields, hEffPrompt, hEffFD, inputPath, cutsetFiles, systematics):
+def minimise_chi2(config, ptmins, ptmaxs, hRawYields, hEffPrompt, hEffFD, inputPath, cutsetFiles, systematics, output_dir=None):
 
     hRawYieldsVsCut, hRawYieldsVsCutReSum, hRawYieldPromptVsCut, hRawYieldFDVsCut = [], [], [], []
     hEffPromptVsCut, hEffFDVsCut = [], []
@@ -330,8 +330,8 @@ def minimise_chi2(config, ptmins, ptmaxs, hRawYields, hEffPrompt, hEffFD, inputP
     hCorrYieldFD.Draw('same')
     legEff.Draw()
 
-    outDir = os.path.join(os.path.dirname(inputPath), 'cutVar') if not systematics else \
-             os.path.join(os.path.dirname(inputPath), f'cutVar_{systematics}')
+    outDir = output_dir or (os.path.join(os.path.dirname(inputPath), 'cutVar') if not systematics else \
+             os.path.join(os.path.dirname(inputPath), f'cutVar_{systematics}'))
     os.makedirs(outDir, exist_ok=True)
     outFileName = os.path.join(outDir, 'cutVar.root')
     outFile = TFile(outFileName, 'recreate')

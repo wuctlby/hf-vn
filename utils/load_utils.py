@@ -1,4 +1,5 @@
 import os
+from file_inputs import list_files
 from utils import logger
 from ROOT import TFile, TH1, TDirectoryFile, TList
 from itertools import combinations
@@ -269,3 +270,61 @@ def load_object_from_file(inFile, pathToObj):
             sys.exit()
 
     return outObj
+
+def get_pt_preprocessed_sparses(config, pt_label):
+    """ Load preprocessed sparses for a given pt bin label from the preprocess output files.
+    Args:
+        config (dict): Configuration dictionary.
+        pt_label (str): Pt bin label to load sparses for.
+    Returns:
+        sparses_data (dict): Dictionary of data sparses.
+        sparses_reco (dict): Dictionary of reconstructed MC sparses.
+        sparses_gen (dict): Dictionary of generated MC sparses.
+        axes (dict): Dictionary of axes for each sparse.
+    """
+
+    sparses_data, sparses_reco, sparses_gen, axes = {}, {}, {}, {}
+    pre_cfg = config['preprocess']
+
+    # Find preprocess config of sparse with name "FlowSP" (this is the one to be projected)
+    for input_cfg in pre_cfg['inputs']:
+        # print(f"input_cfg: {input_cfg}")
+        if not 'sparses' in input_cfg:
+            continue
+        for sparse_cfg in input_cfg['sparses']:
+            if sparse_cfg['name'] == 'FlowSP':
+                sparse_proj_data_cfg = sparse_cfg
+                break
+
+    prep_dir = config.get("outdirPrep", config["outdir"])
+    if config["operations"].get("proj_data") or config["operations"].get("perform_fits_syst_reso"):
+        infile_prep_data = TFile.Open(f"{prep_dir}/preprocess/{pt_label}/FlowSP/AnalysisResults_{pt_label}.root", "read")
+        logger(f"Loading preprocessed sparse from: {prep_dir}/preprocess/{pt_label}/FlowSP/AnalysisResults_{pt_label}.root", level='INFO')
+        axes['FlowSP'] = {ax: iax for iax, ax in enumerate(sparse_proj_data_cfg['axes']['names'])}
+        sparses_data["FlowSP"] = infile_prep_data.Get("FlowSP/hSparseFlowSP")
+        infile_prep_data.Close()
+
+    if config["operations"].get("proj_mc"):
+        infile_prep_mc = TFile.Open(f"{prep_dir}/preprocess/{pt_label}/MC/AnalysisResults_{pt_label}.root", "read")
+        logger(f"Loading preprocessed sparse from: {prep_dir}/preprocess/{pt_label}/MC/AnalysisResults_{pt_label}.root", level='INFO')
+        for key in infile_prep_mc.GetListOfKeys():
+            key_name = key.GetName()
+            if "Reco" in key_name:
+                sparses_reco[key_name] = infile_prep_mc.Get(f"{key_name}/hSparse{key_name}")
+            elif "Gen" in key_name:
+                sparses_gen[key_name] = infile_prep_mc.Get(f"{key_name}/hSparse{key_name}")
+            else:
+                logger(f"Unknown sparse type in MC folder: {key_name}", level='ERROR')
+            # Retrieve axes
+            sparse_proj_mc_cfg = None
+            for input_cfg in pre_cfg['inputs']:
+                if not 'sparses' in input_cfg:
+                    continue
+                for sparse_cfg in input_cfg['sparses']:
+                    if sparse_cfg['name'] == key_name:
+                        sparse_proj_mc_cfg = sparse_cfg
+                        break
+            axes[key_name] = {ax: iax for iax, ax in enumerate(sparse_proj_mc_cfg['axes']['names'])}
+        infile_prep_mc.Close()
+
+    return sparses_data, sparses_reco, sparses_gen, axes

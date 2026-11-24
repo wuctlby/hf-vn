@@ -1,66 +1,4 @@
-import sys
-import os
-from ROOT import TFile # pyright: ignore # type: ignore
-sys.path.append("./")
-from utils import logger, get_centrality_bins
-
-def get_pt_preprocessed_sparses(config, pt_label):
-    """ Load preprocessed sparses for a given pt bin label from the preprocess output files.
-    Args:
-        config (dict): Configuration dictionary.
-        pt_label (str): Pt bin label to load sparses for.
-    Returns:
-        sparses_data (dict): Dictionary of data sparses.
-        sparses_reco (dict): Dictionary of reconstructed MC sparses.
-        sparses_gen (dict): Dictionary of generated MC sparses.
-        axes (dict): Dictionary of axes for each sparse.
-    """
-
-    sparses_data, sparses_reco, sparses_gen, axes = {}, {}, {}, {}
-    pre_cfg = config['preprocess']
-
-    # Find preprocess config of sparse with name "FlowSP" (this is the one to be projected)
-    for input_cfg in pre_cfg['inputs']:
-        # print(f"input_cfg: {input_cfg}")
-        if not 'sparses' in input_cfg:
-            continue
-        for sparse_cfg in input_cfg['sparses']:
-            if sparse_cfg['name'] == 'FlowSP':
-                sparse_proj_data_cfg = sparse_cfg
-                break
-
-    prep_dir = config.get("outdirPrep", config["outdir"])
-    if config["operations"].get("proj_data") or config["operations"].get("perform_fits_syst_reso"):
-        infile_prep_data = TFile.Open(f"{prep_dir}/preprocess/{pt_label}/FlowSP/AnalysisResults_{pt_label}.root", "read")
-        logger(f"Loading preprocessed sparse from: {prep_dir}/preprocess/{pt_label}/FlowSP/AnalysisResults_{pt_label}.root", level='INFO')
-        axes['FlowSP'] = {ax: iax for iax, ax in enumerate(sparse_proj_data_cfg['axes']['names'])}
-        sparses_data["FlowSP"] = infile_prep_data.Get("FlowSP/hSparseFlowSP")
-        infile_prep_data.Close()
-
-    if config["operations"].get("proj_mc"):
-        infile_prep_mc = TFile.Open(f"{prep_dir}/preprocess/{pt_label}/MC/AnalysisResults_{pt_label}.root", "read")
-        logger(f"Loading preprocessed sparse from: {prep_dir}/preprocess/{pt_label}/MC/AnalysisResults_{pt_label}.root", level='INFO')
-        for key in infile_prep_mc.GetListOfKeys():
-            key_name = key.GetName()
-            if "Reco" in key_name:
-                sparses_reco[key_name] = infile_prep_mc.Get(f"{key_name}/hSparse{key_name}")
-            elif "Gen" in key_name:
-                sparses_gen[key_name] = infile_prep_mc.Get(f"{key_name}/hSparse{key_name}")
-            else:
-                logger(f"Unknown sparse type in MC folder: {key_name}", level='ERROR')
-            # Retrieve axes
-            sparse_proj_mc_cfg = None
-            for input_cfg in pre_cfg['inputs']:
-                if not 'sparses' in input_cfg:
-                    continue
-                for sparse_cfg in input_cfg['sparses']:
-                    if sparse_cfg['name'] == key_name:
-                        sparse_proj_mc_cfg = sparse_cfg
-                        break
-            axes[key_name] = {ax: iax for iax, ax in enumerate(sparse_proj_mc_cfg['axes']['names'])}
-        infile_prep_mc.Close()
-
-    return sparses_data, sparses_reco, sparses_gen, axes
+"""Axis dictionaries; no ROOT objects or file access belong in this module."""
 
 def get_tree_dict(tree_name):
 
@@ -143,13 +81,56 @@ def get_sparse_dict(sparse_name, dmeson):
                 'ScoreFD': 5,
                 'Qvec': 6
                 }
+    elif sparse_name == 'hCharmBulkCorrelations': # original sparse from hf-task-pt-fluc-charm-hadrons
+        return {
+            'Mass': 0,
+            'Cent': 1,
+            'Pt': 2,
+            'Sign': 3,
+            'ScoreBkg': 4,
+            'ScoreFD': 5,
+            'Eta': 6,
+            'MeanPtA': 7,
+            'MeanPtB': 8,
+            'PtProduct': 9,
+        }
+    elif sparse_name == 'hCharmBulk': # preprocessed sparse from hCharmBulkCorrelations
+        return {
+            'Mass': 0,
+            'Cent': 1,
+            'Pt': 2,
+            'ScoreBkg': 3,
+            'ScoreFD': 4,
+            'Eta': 5,
+            'MeanPtA': 6,
+            'MeanPtB': 7,
+            'PtProduct': 8,
+        }
+    elif sparse_name == 'hMeanPtTrkAllColls': # original sparse from hf-task-pt-fluc-charm-hadrons
+        return {
+            'Cent': 0,
+            'MeanPtA': 1,
+            'MeanPtB': 2,
+            'MeanPtProduct': 3,
+            'NTracksA': 4,
+            'NTracksB': 5,
+        }
+    elif sparse_name == 'hBulk': # preprocessed sparse from hMeanPtTrkAllColls
+        return {
+            'Cent': 0,
+            'MeanPtA': 1,
+            'MeanPtB': 2,
+            'MeanPtProduct': 3,
+            'NTracksA': 4,
+            'NTracksB': 5,
+        }
     else:
-        if dmeson == 'Dzero':
+        if dmeson in ('Dzero', 'D0'):
             if sparse_name == "RecoPrompt" or sparse_name == "RecoFD" or sparse_name == "RecoRefl" or sparse_name == "RecoReflPrompt" or sparse_name == "RecoReflFD":
                 return {
                     'ScoreBkg': 0,
-                    'ScorePrompt': 1,
-                    'ScoreFD': 2,
+                    'ScoreFD': 1,      # verified: BDT score non-prompt.
+                    'ScorePrompt': 2,  # verified: BDT score prompt.
                     'Mass': 3,
                     'Pt': 4,
                     'Y': 5,
@@ -171,7 +152,7 @@ def get_sparse_dict(sparse_name, dmeson):
                     'Occ': 6
                 }
             else:
-                logger(f"Unknown sparse type for Ds {sparse_name}", level='ERROR')
+                raise ValueError(f'Unknown D0 sparse: {sparse_name}')
         elif dmeson == 'Dplus':
             if sparse_name == "RecoPrompt":
                 return {
@@ -210,7 +191,7 @@ def get_sparse_dict(sparse_name, dmeson):
                 'FlagBHad': 4,
             }
             else:
-                logger(f"Unknown sparse type for Ds {sparse_name}", level='ERROR')
+                raise ValueError(f'Unknown Dplus sparse: {sparse_name}')
         elif dmeson == 'Ds':
             if sparse_name == "RecoPrompt":
                 return {
@@ -251,9 +232,9 @@ def get_sparse_dict(sparse_name, dmeson):
                     'FlagBHad': 5
                 }
             else:
-                logger(f"Unknown sparse type for Ds {sparse_name}", level='ERROR')
+                raise ValueError(f'Unknown Ds sparse: {sparse_name}')
         else:
-            logger(f"Sparse dictionary {sparse_name} not defined for Dmeson type {dmeson}", level='ERROR')
+            raise ValueError(f'Sparse dictionary {sparse_name} not defined for Dmeson type {dmeson}')
 
 CORR_BKG_COLUMNS = {
     'Cent': 'fCentrality',

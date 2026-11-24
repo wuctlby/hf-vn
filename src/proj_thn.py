@@ -17,7 +17,7 @@ from ROOT import TFile, TObject, TH1F
 from alive_progress import alive_bar
 from scipy.interpolate import make_interp_spline
 sys.path.append(f"{os.path.dirname(os.path.abspath(__file__))}/../utils")
-from data_model import get_pt_preprocessed_sparses
+from load_utils import get_pt_preprocessed_sparses
 from utils import reweight_histo_1D, reweight_histo_2D, reweight_histo_3D, get_vn_versus_mass, profile_mass_sp, make_dir_root_file, logger, get_centrality_bins, get_ese_band_label
 
 ROOT.TH1.AddDirectory(False)
