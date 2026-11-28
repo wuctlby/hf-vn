@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 from utils_common import open_yaml, run_directory
+from utils_log import elapsed, logger
 
 REPO = Path(__file__).resolve().parent
 
@@ -19,7 +20,7 @@ def make_yaml(config_path):
                    check=True, cwd=REPO.parent)
     generated = sorted(cutset_dir.glob('cutset_*.yml'))
     (cutset_dir / 'files.txt').write_text(''.join(f.name + '\n' for f in generated))
-    print(f'Generated {len(generated)} cutsets in {cutset_dir}', flush=True)
+    logger.info('Generated %d cutsets in %s (%s)', len(generated), cutset_dir, elapsed())
 
 
 if __name__ == '__main__':

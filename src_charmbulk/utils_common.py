@@ -3,7 +3,9 @@ import math
 from pathlib import Path
 import yaml
 from array import array
+import ROOT
 from ROOT import TFile, TH1D, TH2D
+ROOT.gErrorIgnoreLevel = ROOT.kWarning
 
 # Repository layout (single source of truth).  Moving the analysis source into
 # a different folder only requires changing SRC_CHARMBULK here.
@@ -55,7 +57,7 @@ def bin_label(low, high, scale=10, name='pt'):
     return f'{name}_{encode(low)}_{encode(high)}'
 
 def run_directory(config):
-    root = os.environ.get('DSH_RUN_ROOT')
+    root = os.environ.get('CAS_RUNNER_ROOT')
     if root:
         return Path(root)
     return Path(config['outdir']) / f"cutvar_{config.get('suffix', '')}"

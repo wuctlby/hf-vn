@@ -4,6 +4,7 @@ from pathlib import Path
 import ROOT
 
 from utils_common import open_yaml, run_directory
+from utils_log import elapsed, logger
 import utils_proj_data
 import utils_proj_mc
 
@@ -67,14 +68,15 @@ def project(config_path, cutset_path=None, output_dir=None, process_names=None):
     for name, process_cfg in selected_processes.items():
         if name in GLOBAL_PROCESSES:
             UTILS_PROJ[name](config, process_cfg)
+            logger.info('Projected %s (%s)', name, elapsed())
             continue
         subdir = 'proj_data' if name.startswith('proj_data') else 'proj_mc'
         proc_dir = projs_dir / subdir
         proc_dir.mkdir(parents=True, exist_ok=True)
         output_path = proc_dir / f'proj_{icutset}.root'
-        with ROOT.TFile.Open(str(output_path), 'UPDATE' if output_path.exists() else 'RECREATE') as output:
+        with ROOT.TFile.Open(str(output_path), 'RECREATE') as output:
             UTILS_PROJ[name](config, process_cfg, cutset, output)
-        print(f'Projected {output_path}', flush=True)
+        logger.info('Projected %s (%s)', output_path, elapsed())
 
     return projs_dir
 

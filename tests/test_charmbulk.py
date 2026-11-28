@@ -1,19 +1,21 @@
 """Numerical regressions for cuts, input resolution, side pairing and covariance."""
 from array import array
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 import warnings
+from unittest.mock import patch
+
 import numpy as np
 import ROOT
-ROOT.TH1.AddDirectory(False)
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src_charmbulk'))
-from utils_thn import apply_selections, get_sparse_dict, preserve_ranges, set_range
-from utils_list import list_files
+from compute_v0pt import bin_sigma, v0_and_covariance
 from mean_pt import event_mean_pt
+from utils_list import list_files
 from utils_proj_data import project_bulk
+from utils_thn import apply_selections, get_sparse_dict, preserve_ranges, set_range
+
+ROOT.TH1.AddDirectory(False)
 
 
 class CharmBulkTests(unittest.TestCase):
@@ -49,12 +51,12 @@ class CharmBulkTests(unittest.TestCase):
             manifest.write_text('inputs/part1.root\ninputs/part2.root\n')
             for source in ([first, second], inputs, manifest):
                 with self.subTest(source=source):
-                    self.assertEqual(list_files(source, suffix='.root'), [str(target.resolve())])
+                    self.assertEqual(list_files(source, prefix=''), [str(target.resolve())])
             (inputs / 'lost.root').symlink_to(base / 'missing.bin')
             with self.assertWarns(UserWarning):
-                self.assertEqual(list_files(inputs, suffix='.root'), [str(target.resolve())])
+                self.assertEqual(list_files(inputs, prefix=''), [str(target.resolve())])
             with self.assertRaises(FileNotFoundError):
-                list_files(inputs, suffix='.root', strict=True)
+                list_files(inputs, prefix='', strict=True)
 
     def test_disjoint_bins_and_restore(self):
         sparse = ROOT.THnSparseD('edges', '', 1, array('i', [4]), array('d', [0]), array('d', [4]))
@@ -102,17 +104,55 @@ class CharmBulkTests(unittest.TestCase):
                                 array('d', [0, 0, 0, 0, 0, 0]), array('d', [100, 1, 1, 1, 10, 10]))
         sparse.Fill(array('d', [35, .15, .85, .5, 2.5, 7.5]), 2.)
         sparse.Fill(array('d', [35, .65, .25, .5, 8.5, 1.5]), 1.)
-        config = {'projections': {'proj_data': [{'process': {
-            'name': 'proj_data_charmbulk', 'selections': [{'meanPtBins': [0, .5, 1]}]}}]}}
+        sparse.Fill(array('d', [35, .35, 1.25, .5, 2.5, 7.5]), 4.)
+        config = {'projections': {'proj_data_charmbulk': {'selections': {'meanPtBins': [0, .5, 1]}}}}
         with tempfile.TemporaryDirectory() as directory:
             with ROOT.TFile(str(Path(directory) / 'bulk.root'), 'RECREATE') as output:
                 project_bulk(sparse, axes, {}, output, config)
                 a = output.Get('a_side/pt_0_50/hMeanPtVsNTrk')
                 b = output.Get('b_side/pt_0_50/hMeanPtVsNTrk')
+                same_a = output.Get('a_side/pt_0_50/hMeanPtSame')
+                same_b = output.Get('b_side/pt_0_50/hMeanPtSame')
                 self.assertAlmostEqual(a.GetMean(1), .85)
                 self.assertAlmostEqual(a.GetMean(2), 7.5)
                 self.assertAlmostEqual(b.GetMean(1), .65)
                 self.assertAlmostEqual(b.GetMean(2), 8.5)
+                self.assertAlmostEqual(same_a.GetMean(), .15)
+                self.assertAlmostEqual(same_b.GetMean(), .25)
+                self.assertEqual(same_a.Integral(), a.Integral())
+                self.assertEqual(same_b.Integral(), b.Integral())
+
+    def test_fit_with_nonpositive_ndf_produces_diagnostics(self):
+        from mass_fit import fitter_core_histo
+
+        mass = ROOT.TH1D('test_mass', '', 4, 1.7, 2.1)
+        mass.Fill(1.85)
+        parameters = {'signal': 'kGaus', 'background': 'kExpo', 'sigma': .02,
+                      'mass_limits': [1.7, 2.1], 'mean': 1.865, 'fix_sigma': False, 'rebin': 1}
+        with patch('utils_mass_fit.DataHandler'), patch('utils_mass_fit.F2MassFitter') as fitter_type:
+            mock_fitter = fitter_type.return_value
+            mock_fitter.mass_zfit.return_value.valid = True
+            mock_fitter.mass_zfit.return_value.converged = True
+            mock_fitter.get_ndf.return_value = 0
+            fitter, values, extras = fitter_core_histo(mass, parameters)
+        self.assertIsNone(fitter)
+        self.assertEqual(values['hFitValid'], (0., 0.))
+        self.assertTrue(extras['diagnostic']['converged'])
+        self.assertIn('ndf', extras['diagnostic']['reason'])
+
+    def test_v0_event_weights_and_full_covariance(self):
+        fractions = np.array([[.2, .8], [.6, .4]])
+        mean = np.array([1., 3.])
+        n_events = np.array([1., 3.])
+        unit_covariance = np.array([[1., -1.], [-1., 1.]])
+        values, propagated = v0_and_covariance(fractions, mean, n_events,
+                                               np.array([.01, .04])[:, None, None] * unit_covariance, .5)
+        np.testing.assert_allclose(values, [.6, -.6], rtol=0, atol=1e-14)
+        np.testing.assert_allclose(propagated, [[.0468, -.0792], [-.0792, .2448]], rtol=0, atol=1e-14)
+        same = {'a_side': np.array([1., 2.]), 'b_side': np.array([1., 3.])}
+        opposite = {'a_side': np.array([2., 3.]), 'b_side': np.array([2., 4.])}
+        counts = {side: np.ones(2) for side in same}
+        self.assertAlmostEqual(bin_sigma(same, opposite, counts), np.sqrt(.625))
 
     def test_fraction_normalization(self):
         # data-driven pT-shape fraction per mean-pT range, computed inline

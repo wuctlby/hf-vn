@@ -1,324 +1,426 @@
-"""runner.py — declarative DAG + content-addressed cache.
+"""runner.py — workflow orchestrator built on Fingerprinter, CacheStore, and TaskExecutor.
 
-Turns ``utils_tasks.TASK_GROUPS`` into a DAG, hashes each task (code + config
-slice + input files) and runs only the tasks whose hash is not already cached.
+Modes (apply to tasks with operations.<op> == true; false always reuses main_dir):
+  direct (default)  Always run, commit to .cache, and update symlinks in main_dir.
+  cache             Lookup .cache/<task>/<data>/<code_hash>/; hit -> link, miss -> run.
+                    Add --reuse-any-code to match data_hash with the latest code_hash.
+                    Per-cutset resume skips cutsets recorded in _cutset_done.json
+                    (disable with --no-resume).
+  test              Read inputs from main_dir, write outputs to main_dir/_test/
+                    without touching .cache or main_dir symlinks.
 
-Storage layout:
-  <outdir>/.cache/<task>/<hash>/    immutable per-task outputs
-  <outdir>/.cache/hashes.json       (size, mtime) -> content hash cache
-
-A task runs with ``DSH_RUN_ROOT`` pointing at its cache dir; upstream outputs
-are symlinked in, so scripts keep using ``run_directory(config)``.
-
-``workers`` parallelises the per-cutset loop of cutset-expanded tasks. Each
-task is wrapped in a try/except: on failure its partial output is removed and
-its hash is not recorded, so the next run re-runs it (resume).
+Tags: --tag NAME copies real result files (excluding preprocess/ and projs/) into
+main_dir/tags/NAME/ (add --tag-only to tag main_dir directly without running).
 """
 import argparse
-import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
-from concurrent.futures import ThreadPoolExecutor
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import replace
-from datetime import datetime, timezone
-from graphlib import TopologicalSorter
 from pathlib import Path
 
+import yaml
+from alive_progress import alive_bar
+
 from utils_common import REPO, open_yaml
-from utils_runner import pick, task_fingerprint
+from utils_log import elapsed, logger, read_tail, set_log_file, strip_ansi
+from utils_runner import CHECKPOINT, CacheStore, Fingerprinter, MARKER, save_json
 from utils_tasks import TASK_GROUPS, TASKS_BASE
 
-
-def config_id(config):
-    """Short content hash identifying this config (used as the run id)."""
-    return hashlib.blake2b(json.dumps(config, sort_keys=True, default=str).encode()).hexdigest()[:12]
+TAG_SKIP = frozenset({'tags', '_test', 'preprocess', 'projs'})
 
 
-# ── cache (content-addressed store) ───────────────────────────────────────────
-class Cache:
-    """Content-addressed store: one immutable dir per (task, hash)."""
+# ── Block 3: TaskExecutor (Sandbox Wiring, Subprocess & Parallelism) ──────────
+class TaskExecutor:
+    """Link upstream inputs into a sandbox and execute a task (with cutset parallelism)."""
 
-    MARKER = '_meta.json'
+    def __init__(self, config_path, logs_dir, workers=1):
+        self.config_path = str(config_path)
+        self.logs_dir = Path(logs_dir)
+        self.workers = workers
+        self.logs_dir.mkdir(parents=True, exist_ok=True)
 
-    def __init__(self, config):
-        self.root = Path(config['outdir']) / '.cache'
-        self.root.mkdir(parents=True, exist_ok=True)
-        self.path = self.root / 'hashes.json'
-        self.hashes = json.loads(self.path.read_text()) if self.path.exists() else {}
+    def link_inputs(self, sandbox, task, tasks_by_name, main_dir, skip_existing=False):
+        """Symlink upstream outputs from main_dir into sandbox; return created symlink paths."""
+        created = []
+        for dep in task.deps:
+            for out in tasks_by_name[dep].outputs:
+                src = main_dir / out
+                if not src.exists():
+                    continue
+                dst = sandbox / out
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                if src.is_dir():
+                    for f in src.rglob('*'):
+                        if not f.is_file():
+                            continue
+                        target = dst / f.relative_to(src)
+                        if skip_existing and (target.exists() or target.is_symlink()):
+                            continue
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        if target.is_symlink() or target.is_file():
+                            target.unlink()
+                        os.symlink(f.resolve(), target)
+                        created.append(target)
+                else:
+                    if skip_existing and (dst.exists() or dst.is_symlink()):
+                        continue
+                    if dst.is_symlink() or dst.is_file():
+                        dst.unlink()
+                    os.symlink(src.resolve(), dst)
+                    created.append(dst)
+        return created
 
-    def dir(self, task_name, hash_):
-        return self.root / task_name / hash_
-
-    def hit(self, task_name, hash_, outputs):
-        """Cache hit requires both the completion marker and all declared outputs."""
-        d = self.dir(task_name, hash_)
-        if not (d / self.MARKER).is_file():
-            return False
-        return all((d / o).exists() for o in outputs)
-
-    def prepare(self, task_name, hash_):
-        """Create a clean output dir, removing any partial or forced-rerun leftovers."""
-        d = self.dir(task_name, hash_)
-        if d.exists():
-            shutil.rmtree(d)
-        d.mkdir(parents=True, exist_ok=True)
-        return d
-
-    def commit(self, task_name, hash_, outputs, meta=None):
-        """Verify declared outputs exist and atomically write the completion marker."""
-        d = self.dir(task_name, hash_)
-        missing = [o for o in outputs if not (d / o).exists()]
-        if missing:
-            raise FileNotFoundError(
-                f"Task '{task_name}' finished without expected outputs: {missing}"
-            )
-        payload = {
-            'task': task_name,
-            'hash': hash_,
-            'created_utc': datetime.now(timezone.utc).isoformat(timespec='seconds'),
-            **(meta or {}),
-        }
-        tmp = d / f'{self.MARKER}.tmp'
-        tmp.write_text(json.dumps(payload, indent=2, default=str))
-        tmp.replace(d / self.MARKER)
-
-    def save(self):
-        """Atomically persist the file-hash lookup table."""
-        tmp = self.path.with_suffix('.json.tmp')
-        tmp.write_text(json.dumps(self.hashes, indent=2, sort_keys=True))
-        tmp.replace(self.path)
-
-
-# ── DAG order ─────────────────────────────────────────────────────────────────
-def topo_order(tasks, done=()):
-    """Return tasks ordered so every dependency runs before its dependents.
-
-    ``done`` names tasks that already finished in an earlier phase; their
-    dependency edges are skipped so they do not block the remaining tasks.
-    """
-    finished = set(done)
-    tasks_by_name = {task.name: task for task in tasks}
-
-    sorter = TopologicalSorter()
-    for task in tasks:
-        remaining_dependencies = [dep for dep in task.deps if dep not in finished]
-        sorter.add(task.name, *remaining_dependencies)
-
-    return [tasks_by_name[name] for name in sorter.static_order() if name in tasks_by_name]
-
-
-# ── sandbox + invoke ──────────────────────────────────────────────────────────
-def link_inputs(sandbox, task, tasks_by_name, manifest, cache):
-    """Symlink all upstream outputs into the task sandbox."""
-    for dep in task.deps:
-        dep_hash = manifest.get(dep)
-        if dep_hash is None:
-            continue
-        src_base = cache.dir(dep, dep_hash)
-        for out in tasks_by_name[dep].outputs:
-            src = src_base / out
-            if not src.exists():
-                continue
-            dst = sandbox / out
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            if src.is_dir():
-                for f in src.rglob('*'):
-                    if f.is_file():
-                        rel = f.relative_to(src)
-                        (dst / rel).parent.mkdir(parents=True, exist_ok=True)
-                        os.symlink(f.resolve(), dst / rel)
+    def execute(self, task, sandbox, cutset_source_dir, checkpoint=False, resume=False):
+        """Run a task inside sandbox with CAS_RUNNER_ROOT set and logs captured."""
+        env = {**os.environ, 'CAS_RUNNER_ROOT': str(sandbox), 'PYTHONUNBUFFERED': '1'}
+        log_path = self.logs_dir / f'{task.name}.log'
+        t0 = time.monotonic() # timmer for this task
+        with log_path.open('w', encoding='utf-8', buffering=1) as log_file:
+            if task.expand == 'cutset':
+                warns = self._run_cutsets(task, sandbox, cutset_source_dir, env, log_file, log_path,
+                                          checkpoint=checkpoint, resume=resume)
             else:
-                os.symlink(src.resolve(), dst)
+                cmd = [sys.executable, str(task.script_path), self.config_path]
+                if task.script in ('efficiencies.py', 'mass_fit.py'):
+                    cmd += [str(sandbox / task.inputs[0])]
 
+                # parallelize task internally for preprocess.py and pre_fit (which are not parallelized outside)
+                if (task.script == 'preprocess.py' or task.name == 'pre_fit') and self.workers > 1:
+                    cmd += ['-w', str(self.workers)]
+                cmd += list(task.args)
+                try:
+                    with alive_bar(title=task.name, receipt=False, disable=not sys.stdout.isatty()) as bar:
+                        def _on_status(msg):
+                            bar.text(msg)
+                            bar()
+                        warns = self._run_cmd(cmd, env, log_file, on_status=_on_status)
+                except Exception:
+                    log_file.flush()
+                    logger.error('[FAIL] %s (log: %s)\n%s', task.name, log_path, read_tail(log_path).rstrip())
+                    raise
+        return elapsed(t0), warns
 
-def cutset_ids(d):
-    """Extract cutset identifiers generated by make_yaml."""
-    m = d / 'cutsets' / 'files.txt'
-    if m.is_file():
-        return [
-            line.strip().removeprefix('cutset_').removesuffix('.yml')
-            for line in m.read_text().splitlines()
-            if line.strip()
-        ]
-    return sorted(f.stem.removeprefix('cutset_') for f in (d / 'cutsets').glob('cutset_*.yml'))
+    @staticmethod
+    def _run_cmd(cmd, env, log_file, on_status=None) -> int:
+        """Stream one subprocess: route [STATUS] to progress bar and clean text to log."""
+        warns = 0
+        last_status_log = 0.0
+        last_phase = ''
+        proc = subprocess.Popen(
+            cmd, cwd=REPO, env=env,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, encoding='utf-8', errors='replace', bufsize=1,
+        )
+        for line in proc.stdout:
+            if line.startswith('[STATUS]'):
+                msg = line.removeprefix('[STATUS]').strip()
+                if on_status:
+                    on_status(msg)
+                # Periodically snapshot status into log (every 10s or on phase change) without flooding
+                phase = msg.split(' ', 1)[0]
+                now = time.monotonic()
+                if phase != last_phase or (now - last_status_log) >= 10.0:
+                    log_file.write(f'[STATUS] {msg}\n')
+                    last_phase, last_status_log = phase, now
+            else:
+                clean = strip_ansi(line) # maybe not, but safer to log clean text
+                if '| WARNING |' in clean:
+                    warns += 1
+                log_file.write(clean)
+        if proc.wait() != 0:
+            raise subprocess.CalledProcessError(proc.returncode, cmd)
+        return warns
 
+    def _run_cutsets(self, task, sandbox, cutset_source_dir, env, log_file, log_path, checkpoint=False, resume=False) -> int:
+        ids = self._cutset_ids(cutset_source_dir)
+        if not ids:
+            raise RuntimeError(f"Task '{task.name}' requires cutsets from make_yaml")
 
-def invoke(task, config_path, sandbox, ids, workers, env, log):
-    """Build and run the script command (script-specific wiring)."""
-    script = task.script_path
+        checkpoint_path = sandbox / CHECKPOINT
+        done = (set(json.loads(checkpoint_path.read_text(encoding='utf-8')))
+                if resume and checkpoint_path.is_file() else set())
 
-    def run_cmd(cmd):
-        subprocess.run(cmd, check=True, cwd=REPO, env=env, stdout=log, stderr=subprocess.STDOUT)
-
-    if task.expand == 'cutset':
         cmds = []
         for cid in ids:
-            cmd = [sys.executable, str(script), str(config_path)]
-            inputs = [sandbox / p.format(cutset=cid) for p in task.inputs]
-            if task.script == 'proj_thn.py':
-                cmd += ['-cc', str(inputs[0])]
-            else:
-                cmd += [str(inputs[0])]          # positional projection per cutset
-            cmd += list(task.args)
-            cmds.append(cmd)
-        if workers > 1:
-            with ThreadPoolExecutor(max_workers=workers) as ex:
-                list(ex.map(run_cmd, cmds))
-        else:
-            for cmd in cmds:
-                run_cmd(cmd)
-    else:
-        cmd = [sys.executable, str(script), str(config_path)]
-        if task.script in ('efficiencies.py', 'mass_fit.py'):
-            cmd += [str(sandbox / task.inputs[0])]
-        cmd += list(task.args)
-        run_cmd(cmd)
-
-
-# ── run one task ──────────────────────────────────────────────────────────────
-def run_task(task, config, config_path, cache, manifest, tasks_by_name, ids, force, workers, logs_dir):
-    """Execute a single task with caching, sandboxing, and failure cleanup."""
-    try:
-        task_hash = task_fingerprint(task, config, tasks_by_name, manifest, cache)
-    except (RuntimeError, FileNotFoundError) as error:
-        print(f'[skip] {task.name}: {error}', flush=True)
-        return
-
-    if not force and cache.hit(task.name, task_hash, task.outputs):
-        manifest[task.name] = task_hash
-        print(f'[skip] {task.name}', flush=True)
-        return
-
-    out = cache.prepare(task.name, task_hash)
-    link_inputs(out, task, tasks_by_name, manifest, cache)
-    env = {**os.environ, 'DSH_RUN_ROOT': str(out)}
-
-    log_path = logs_dir / f'{task.name}.log'
-    with log_path.open('w') as log:
-        try:
-            invoke(task, config_path, out, ids, workers, env, log)
-            cache.commit(
-                task.name,
-                task_hash,
-                task.outputs,
-                meta={'config': pick(config, task.config_keys)},
-            )
-            log.write(f'[done] {task.name}\n')
-        except BaseException as error:
-            shutil.rmtree(out, ignore_errors=True)   # drop partial output -> re-run next time
-            if isinstance(error, (KeyboardInterrupt, SystemExit)):
-                raise
-            log.write(f'[fail] {task.name}: {error}\n')
-            print(f'[fail] {task.name}: {error}', flush=True)
-            return
-
-    manifest[task.name] = task_hash
-    print(f'[done] {task.name}', flush=True)
-
-
-def link_results(view, manifest, cache, tasks):
-    """Symlink every task's declared outputs into the run view."""
-    for task_name, task in tasks.items():
-        task_hash = manifest.get(task_name)
-        if not task_hash:
-            continue
-        src_base = cache.dir(task_name, task_hash)
-        for out in task.outputs:
-            src = src_base / out
-            if not src.exists():
+            if cid in done:
                 continue
-            dst = view / out
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            if dst.is_symlink() or dst.is_file():
-                dst.unlink()          # replace a stale link from an earlier run
-            elif dst.is_dir():
-                continue              # unexpected real dir at an output path
-            dst.symlink_to(src, target_is_directory=src.is_dir())
+            cmd = [sys.executable, str(task.script_path), self.config_path]
+            first_input = sandbox / task.inputs[0].format(cutset=cid)
+            cmd += (['-cc', str(first_input)] if task.script == 'proj_thn.py' else [str(first_input)])
+            cmd += list(task.args)
+            cmds.append((cid, cmd))
+
+        if not cmds:
+            log_file.write(f'[resume] all {len(ids)} cutsets already done, skipped\n')
+            return 0
+        if done:
+            log_file.write(f'[resume] skipping {len(done)} done cutsets, running {len(cmds)}\n')
+
+        sub_logs = {cid: self.logs_dir / f'.{task.name}_{cid}.log' for cid, _ in cmds}
+        warns = 0
+        failed_cid = None
+
+        def run_one(cid, cmd):
+            with sub_logs[cid].open('w', encoding='utf-8') as f:
+                return cid, self._run_cmd(cmd, env, f)
+
+        futures = {}
+        try:
+            with alive_bar(len(cmds), title=task.name, receipt=False, disable=not sys.stdout.isatty()) as bar:
+                pool = ThreadPoolExecutor(max_workers=max(1, self.workers))
+                try:
+                    futures = {pool.submit(run_one, cid, cmd): cid for cid, cmd in cmds}
+                    for fut in as_completed(futures):
+                        cid = futures[fut]
+                        try:
+                            _, w = fut.result()
+                        except Exception:
+                            failed_cid = cid
+                            raise
+                        warns += w
+                        if checkpoint:
+                            done.add(cid)
+                            save_json(checkpoint_path, sorted(done))
+                        bar.text(f'cutset {cid}' + (f' | warn:{warns}' if warns else ''))
+                        bar()
+                finally:
+                    pool.shutdown(wait=True, cancel_futures=True)
+                    if checkpoint:
+                        late = [
+                            cid for fut, cid in futures.items()
+                            if cid not in done and fut.done() and not fut.cancelled() and fut.exception() is None
+                        ]
+                        if late:
+                            done.update(late)
+                            save_json(checkpoint_path, sorted(done))
+        finally:
+            if failed_cid is not None and sub_logs[failed_cid].is_file():
+                logger.error('[FAIL] %s (cutset %s, log: %s)\n%s', task.name, failed_cid, log_path, read_tail(sub_logs[failed_cid]).rstrip())
+            for cid, _ in cmds:
+                if sub_logs[cid].is_file():
+                    log_file.write(f'=== cutset {cid} ===\n')
+                    log_file.write(sub_logs[cid].read_text(encoding='utf-8', errors='replace'))
+                    sub_logs[cid].unlink(missing_ok=True)
+
+        return warns
+
+    @staticmethod
+    def _cutset_ids(base_dir):
+        manifest = base_dir / 'cutsets' / 'files.txt'
+        if manifest.is_file():
+            return [
+                line.strip().removeprefix('cutset_').removesuffix('.yml')
+                for line in manifest.read_text(encoding='utf-8').splitlines()
+                if line.strip()
+            ]
+        return sorted(f.stem.removeprefix('cutset_') for f in (base_dir / 'cutsets').glob('cutset_*.yml'))
 
 
-# ── main ──────────────────────────────────────────────────────────────────────
-def run(config_path, workers=1, force=False):
-    config = open_yaml(config_path)
-    cache = Cache(config)
-    manifest = {}
-
-    run_id = config_id(config)
-    runs_dir = Path(config['outdir']) / '.cache' / 'runs' / f'rid_{run_id}'
-    logs_dir = runs_dir / 'logs'
-    logs_dir.mkdir(parents=True, exist_ok=True)
-
-    # select workflow group (single group for now)
+# ── Block 4: Workflow Orchestration ───────────────────────────────────────────
+def build_workflow(config):
+    """Validate config operations, filter conditional tasks, and prune dropped deps."""
     group = config.get('groups', 'charmbulk')
     if group not in TASK_GROUPS:
         raise ValueError(f"Unknown groups: {group} (choose from {sorted(TASK_GROUPS)})")
-    workflow = list(TASK_GROUPS[group])
 
-    # drop tasks whose condition is false, and prune deps pointing at them
-    original = list(workflow)
-    workflow = [t for t in original if t.condition is None or t.condition(config)]
-    dropped = {t.name for t in original} - {t.name for t in workflow}
-    workflow = [replace(t, deps=tuple(d for d in t.deps if d not in dropped)) for t in workflow]
+    ops = config.get('operations') or {}
+    raw_tasks = TASKS_BASE + list(TASK_GROUPS[group])
+    unknown_ops = sorted(set(ops) - {t.operation for t in raw_tasks})
+    if unknown_ops:
+        raise ValueError(f"Unknown operations: {unknown_ops}")
 
-    tasks = {task.name: task for task in TASKS_BASE + workflow}
+    active = [t for t in raw_tasks if t.condition is None or t.condition(config)]
+    dropped = {t.name for t in raw_tasks} - {t.name for t in active}
+    return [replace(t, deps=tuple(d for d in t.deps if d not in dropped)) for t in active]
 
-    # gate each task by its operation flag (default: enabled)
-    ops = config.get('operations', {})
-    enabled = {task.name: ops.get(task.operation, True) for task in tasks.values()}
 
+def _validate_tag(tag):
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', tag):
+        raise ValueError(f'Invalid tag name: {tag!r}')
+
+
+def save_tag(main_dir, name, skip=TAG_SKIP):
+    """Atomically copy real files from main_dir into main_dir/tags/<name>/."""
+    _validate_tag(name)
+    tag_dir = main_dir / 'tags' / name
+    if tag_dir.exists():
+        raise FileExistsError(f"Tag '{name}' already exists at {tag_dir}; remove it first")
+    tag_dir.parent.mkdir(parents=True, exist_ok=True)
+    tmp_dir = tag_dir.parent / f'.{name}.tmp_{os.getpid()}'
+    if tmp_dir.exists():
+        shutil.rmtree(tmp_dir)
+    tmp_dir.mkdir()
     try:
-        # Phase 1: base tasks (preprocess, make_yaml) so the cutset list exists
-        for t in topo_order([tasks[n] for n in ('preprocess', 'make_yaml')]):
-            if enabled.get(t.name, True):
-                run_task(t, config, config_path, cache, manifest, tasks, [], force, workers, logs_dir)
+        copied = 0
+        for item in sorted(main_dir.iterdir()):
+            if item.name in skip or item.name.startswith('.'):
+                continue
+            if item.is_symlink() and not item.exists():
+                logger.warning('[tag] skipping broken symlink: %s', item)
+                continue
+            dst = tmp_dir / item.name
+            if item.is_dir():
+                shutil.copytree(item, dst, symlinks=False)
+            elif item.is_file():
+                shutil.copy2(item, dst)
+            else:
+                continue
+            copied += 1
+        if not copied:
+            raise FileNotFoundError(f'No files to tag in {main_dir}')
+        total = sum(f.stat().st_size for f in tmp_dir.rglob('*') if f.is_file())
+        tmp_dir.replace(tag_dir)
+        logger.info('[tag] %s: copied %d dirs/files (%.1f MiB); skipped: %s',
+                    name, copied, total / (1 << 20), ', '.join(sorted(skip)) or 'none')
+    except BaseException:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise
+    return tag_dir
 
-        # Phase 2: workflow tasks (cutset-expanded tasks loop over the cutset list)
-        if 'make_yaml' not in manifest:
-            raise RuntimeError(
-                'make_yaml did not produce cutsets (disabled or failed); cannot run the workflow'
-            )
-        ids = cutset_ids(cache.dir('make_yaml', manifest['make_yaml']))
-        for t in topo_order(workflow, done={'preprocess', 'make_yaml'}):
-            if enabled.get(t.name, True):
-                run_task(t, config, config_path, cache, manifest, tasks, ids, force, workers, logs_dir)
-    finally:
-        cache.save()
 
-    (runs_dir / 'config.yml').write_text(json.dumps(config, indent=2))
-    manifest_path = runs_dir / 'manifest.json'
-    tmp = manifest_path.with_suffix('.json.tmp')
-    tmp.write_text(json.dumps(manifest, indent=2))
-    tmp.replace(manifest_path)
+def run(config_path, workers=1, mode='direct', reuse_any_code=False, tag=None, no_resume=False):
+    config = open_yaml(config_path)
+    outdir = Path(config['outdir'])
+    main_dir = outdir / f"cutvar_{config.get('suffix', '')}"
+    if tag:
+        if mode == 'test':
+            raise ValueError('--tag cannot be used with --mode test')
+        _validate_tag(tag)
+        if (main_dir / 'tags' / tag).exists():
+            raise FileExistsError(f"Tag '{tag}' already exists at {main_dir / 'tags' / tag}; remove it first")
+    main_dir.mkdir(parents=True, exist_ok=True)
 
-    link_results(runs_dir, manifest, cache, tasks)
+    workflow = build_workflow(config)
+    tasks_by_name = {t.name: t for t in workflow}
+    ops = config.get('operations') or {}
 
-    runs_root = Path(config['outdir']) / '.cache' / 'runs'
-    latest = runs_root / 'latest'
-    if latest.is_symlink() or latest.exists():
-        latest.unlink()
-    latest.symlink_to(f'rid_{run_id}', target_is_directory=True)
+    store = CacheStore(outdir)
+    fp = Fingerprinter(store.root)
+    logs_dir = (main_dir / '_test' / 'logs') if mode == 'test' else (main_dir / 'logs')
+    set_log_file(logs_dir / 'runner.log')
+    executor = TaskExecutor(config_path, logs_dir, workers=workers)
 
-    # cutvar_<suffix> is the "current results" view -> symlink to this run
-    run_view = Path(config['outdir']) / f"cutvar_{config.get('suffix', '')}"
-    if run_view.is_symlink() or run_view.is_file():
-        run_view.unlink()
-    elif run_view.is_dir():
-        shutil.rmtree(run_view)
-    run_view.symlink_to(Path('.cache') / 'runs' / f'rid_{run_id}', target_is_directory=True)
+    manifest_path = main_dir / 'manifest.json'
+    manifest = json.loads(manifest_path.read_text(encoding='utf-8')) if manifest_path.is_file() else {}
+    if mode != 'test':
+        (main_dir / 'config_snapshot.yml').write_text(yaml.safe_dump(config, sort_keys=False), encoding='utf-8')
 
-    print(f'run -> {runs_dir}', flush=True)
+    logger.info('Start workflow: group=%s, mode=%s, workers=%d, config=%s', config.get('groups', 'charmbulk'), mode, workers, config_path)
+
+    with store.lock():
+        try:
+            changed, stale = set(), []
+            for idx, task in enumerate(workflow, 1):
+                step = f'[{idx:2d}/{len(workflow):2d}]'
+                if not ops.get(task.operation, False):
+                    if any(d in changed for d in task.deps):
+                        changed.add(task.name)
+                        stale.append(task.name)
+                    logger.info('%s [off]  %s', step, task.name)
+                    continue
+
+                if mode == 'test':
+                    sandbox = main_dir / '_test'
+                    sandbox.mkdir(parents=True, exist_ok=True)
+                    executor.link_inputs(sandbox, task, tasks_by_name, main_dir, skip_existing=True)
+                    cutset_dir = sandbox if (sandbox / 'cutsets').exists() else main_dir
+                    dur, warns = executor.execute(task, sandbox, cutset_dir)
+                    warn_tag = f' | warn:{warns}' if warns else ''
+                    logger.info('%s [test:done] %-20s %s -> %s%s', step, task.name, dur, sandbox, warn_tag)
+                    continue
+
+                data_h, code_h = fp.compute(task, config, tasks_by_name, main_dir)
+                if mode == 'cache':
+                    entry, status = store.lookup(task, data_h, code_h, reuse_any_code)
+                    if entry is not None:
+                        store.link_to_main(entry, main_dir, task.outputs)
+                        new_ref = f'{data_h}/{entry.name}'
+                        if manifest.get(task.name) != new_ref:
+                            changed.add(task.name)
+                        manifest[task.name] = new_ref
+                        save_json(manifest_path, manifest)
+                        logger.info('%s [%s] %s (%s/%s)', step, status, task.name, data_h, entry.name)
+                        continue
+
+                entry_dir = store.entry_dir(task.name, data_h, code_h)
+                resume = (mode == 'cache' and not no_resume and task.expand == 'cutset'
+                          and not (entry_dir / MARKER).is_file()
+                          and (entry_dir / CHECKPOINT).is_file())
+                entry = entry_dir if resume else store.prepare(task.name, data_h, code_h)
+                if resume:
+                    logger.info('%s [resume] %s (%s/%s)', step, task.name, data_h, code_h)
+                checkpoint = (task.expand == 'cutset')
+                try:
+                    input_links = executor.link_inputs(entry, task, tasks_by_name, main_dir)
+                    dur, warns = executor.execute(task, entry, main_dir, checkpoint=checkpoint, resume=resume)
+                    deps_map = {d: manifest.get(d, 'external') for d in task.deps}
+                    store.commit(entry, task, data_h, code_h, config, deps_map, input_links)
+                    (entry / CHECKPOINT).unlink(missing_ok=True)
+                except BaseException as err:
+                    if resume and isinstance(err, FileNotFoundError):
+                        logger.error(
+                            '[resume] %s failed commit due to missing outputs despite checkpoint; '
+                            'rerun with --no-resume to rebuild from scratch',
+                            task.name,
+                        )
+                    if checkpoint and (entry / CHECKPOINT).is_file():
+                        logger.warning('[partial] kept %s for --mode cache resume', entry)
+                    else:
+                        shutil.rmtree(entry, ignore_errors=True)
+                    raise
+
+                store.link_to_main(entry, main_dir, task.outputs)
+                manifest[task.name] = f'{data_h}/{code_h}'
+                save_json(manifest_path, manifest)
+                changed.add(task.name)
+                warn_tag = f' | warn:{warns}' if warns else ''
+                logger.info('%s [done] %-20s %s (%s/%s)%s', step, task.name, dur, data_h, code_h, warn_tag)
+
+            if tag:
+                if stale:
+                    logger.warning('Tag %r includes downstream tasks not rerun after upstream changes: %s', tag, stale)
+                tag_dir = save_tag(main_dir, tag)
+                logger.info('Tagged run as %r -> %s', tag, tag_dir)
+
+            logger.info('Workflow finished in %s', elapsed())
+        finally:
+            fp.save()
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('config')
+    parser.add_argument('config', help='Path to YAML config file')
     parser.add_argument('-w', '--workers', type=int, default=1)
-    parser.add_argument(
-        '--force',
-        action='store_true',
-        help='Force re-run enabled tasks, ignoring cached results',
-    )
+    parser.add_argument('--mode', choices=('direct', 'cache', 'test'), default='direct')
+    parser.add_argument('--reuse-any-code', action='store_true',
+                        help='In cache mode, reuse latest cached code_hash if data_hash matches')
+    parser.add_argument('--tag', help='Copy real outputs (excl. preprocess/projs) into cutvar_*/tags/NAME/')
+    parser.add_argument('--tag-only', action='store_true',
+                        help='Tag the current main_dir directly without running tasks (requires --tag)')
+    parser.add_argument('--no-resume', action='store_true',
+                        help='Disable per-cutset resume in cache mode (force a fresh run)')
+    parser.add_argument('--gc', action='store_true', help='Run cache garbage collection (dry-run by default)')
+    parser.add_argument('--apply', action='store_true', help='Actually delete dead cache entries in --gc')
+    parser.add_argument('--drop-partial', action='store_true',
+                        help='Also remove uncommitted resume checkpoints in --gc')
     args = parser.parse_args()
-    run(args.config, workers=args.workers, force=args.force)
+
+    if args.gc:
+        CacheStore(open_yaml(args.config)['outdir']).gc(apply=args.apply, drop_partial=args.drop_partial)
+    elif args.tag_only:
+        if not args.tag:
+            parser.error('--tag-only requires --tag NAME')
+        cfg = open_yaml(args.config)
+        main_dir = Path(cfg['outdir']) / f"cutvar_{cfg.get('suffix', '')}"
+        with CacheStore(Path(cfg['outdir'])).lock():
+            tag_dir = save_tag(main_dir, args.tag)
+        logger.info('Tagged existing outputs as %r -> %s', args.tag, tag_dir)
+    else:
+        run(args.config, workers=args.workers, mode=args.mode, reuse_any_code=args.reuse_any_code,
+            tag=args.tag, no_resume=args.no_resume)

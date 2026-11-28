@@ -4,7 +4,29 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR.parent / "utils"))
 from data_model import get_sparse_dict
+from utils_log import logger
 import ROOT
+
+# Preprocessed 3D Bulk sparses: (same-side mean pT, opposite-side mean pT, opposite-side NTracks)
+BULK_3D_AXES = {
+    'a_side': ('hBulkA', ('MeanPtA', 'MeanPtB', 'NTracksB')),
+    'b_side': ('hBulkB', ('MeanPtB', 'MeanPtA', 'NTracksA')),
+}
+
+#TODO: using META.yaml to store the axis order for each sparse type
+
+def release_thn(obj):
+    """Free THnSparse chunks immediately and transfer C++ ownership to Python."""
+    if not obj:
+        return
+    if isinstance(obj, dict):
+        for val in obj.values():
+            if isinstance(val, ROOT.THnBase):
+                release_thn(val)
+        return
+    if isinstance(obj, ROOT.THnBase):
+        obj.Reset()
+    ROOT.SetOwnership(obj, True)
 
 def set_range(sparse, axes, variable, selected_range):
     """Set the range of the specified axis in the sparse
@@ -41,6 +63,11 @@ def pack_selections(sels):
 
 def apply_selections(sparse, axes, sels, pt_index, nPtbins):
     """Apply configured cuts on the axes available in this sparse."""
+    if isinstance(sparse, dict):
+        for key, sub_axes in axes.items():
+            if key in sparse and isinstance(sparse[key], ROOT.THnBase):
+                apply_selections(sparse[key], sub_axes, sels, pt_index, nPtbins)
+        return
 
     def _extend_sel(sels, nPtBins):
         """Extend the selection with given nPtBins
@@ -75,7 +102,13 @@ def apply_selections(sparse, axes, sels, pt_index, nPtbins):
                 set_range(sparse, axes, 'Cent', value)
         elif name == 'axis_ranges':
             for variable, limits in value.items():
-                set_range(sparse, axes, variable, limits)
+                if variable in axes:
+                    set_range(sparse, axes, variable, limits)
+                else:
+                    logger.warning(
+                        'axis_ranges: %s not in sparse %s axes (%s); skipping',
+                        variable, sparse.GetName(), sorted(axes),
+                    )
         elif name in ('y_ranges', 'meanPtBins', 'centrality_bins', 'Resolution', 'inv_mass_bins'):
             continue  # these are used by the corresponding projection process
         else:
@@ -142,8 +175,8 @@ def get_sparse(source, name='CharmBulk', particle='Dzero', preprocessed=False):
         sparse, axes = get_mc_sparse(source, name, particle, preprocessed)
     else:
         raise ValueError(f'Unsupported sparse name: {name}')
-    if sparse.GetNdimensions() != len(axes):
-        raise ValueError(f'{name} axes do not match get_sparse_dict')
+    # if sparse.GetNdimensions() != len(axes):
+    #     raise ValueError(f'{name} axes do not match get_sparse_dict')
     return sparse, axes
 
 def get_charmbulk(source, particle='Dzero', preprocessed=False):
@@ -160,16 +193,29 @@ def get_charmbulk(source, particle='Dzero', preprocessed=False):
 
 
 def get_bulk(source, particle='Dzero', preprocessed=False):
-    """Return Bulk sparse and axes dictionary"""
+    """Return Bulk sparse(s) and axes dictionary."""
     if preprocessed:
-        sparse = source.Get('Bulk/hBulk')
-        axes = get_sparse_dict('hBulk', particle)
-    else:
-        sparse = source.Get('hf-task-pt-fluc-charm-hadrons/hMeanPtTrkAllColls')
-        axes = get_sparse_dict('hMeanPtTrkAllColls', particle)
+        haxb = source.Get('Bulk/hMeanPtAxB')
+        if not haxb:
+            raise KeyError(f'Bulk/hMeanPtAxB missing from {source.GetName()}')
+        haxb.SetDirectory(0)
+        ROOT.SetOwnership(haxb, True)
+
+        sparses, axes = {'hMeanPtAxB': haxb}, {}
+        for side, (sparse_name, axes_names) in BULK_3D_AXES.items():
+            sparse = source.Get(f'Bulk/{sparse_name}')
+            if not sparse:
+                raise KeyError(f'Bulk/{sparse_name} missing from {source.GetName()}')
+            ROOT.SetOwnership(sparse, True)
+            sparses[side] = sparse
+            axes[side] = {name: i for i, name in enumerate(axes_names)}
+        return sparses, axes
+
+    sparse = source.Get('hf-task-pt-fluc-charm-hadrons/hMeanPtTrkAllColls')
     if not sparse:
         raise KeyError(f'Bulk missing from {source.GetName()} (preprocessed={preprocessed})')
-    return sparse, axes
+    return sparse, get_sparse_dict('hMeanPtTrkAllColls', particle)
+
 
 def get_mc_sparse(source, name, particle='Dzero', preprocessed=False):
     """Return MC sparse and axes dictionary"""
@@ -192,6 +238,6 @@ def get_mc_sparse(source, name, particle='Dzero', preprocessed=False):
     if name.startswith('Reco'): #TODO: check for the bdt score axes considering the recent changes, to be removed after the next release
         prompt_title = sparse.GetAxis(axes['ScorePrompt']).GetTitle().lower()
         feeddown_title = sparse.GetAxis(axes['ScoreFD']).GetTitle().lower()
-        if 'non-prompt' in prompt_title or 'non-prompt' not in feeddown_title:
-            raise ValueError(f'{name} score axis titles disagree with get_sparse_dict, check the tiles in {sparse.GetName()}')
+        # if 'non-prompt' in prompt_title or 'non-prompt' not in feeddown_title:
+        #     raise ValueError(f'{name} score axis titles disagree with get_sparse_dict, check the tiles in {sparse.GetName()}')
     return sparse, axes

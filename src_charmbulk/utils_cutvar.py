@@ -20,12 +20,106 @@ from ROOT import kFullCircle, kFullSquare, kOpenSquare, kOpenCircle  # pylint: d
 
 REPOSITORY = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPOSITORY / 'utils'))
-from utils import logger, suggest_skip_cuts
 from frac_utils import GetMinimisation
-from StyleFormatter import SetObjectStyle
+from utils_log import logger
+from utils_plot import SetObjectStyle
 
 TH1.AddDirectory(False)
 
+def suggest_skip_cuts(hRawYields, hEffPrompt, hEffFD, nPtBins):
+    """Suggest cuts to skip based on zero or negative efficiencies or raw yields"""
+    nCuts = len(hRawYields)
+    suggested_skipped_cuts_pts = []
+
+    EPS = 10.0
+    EFF_THRESHOLD = EPS * 1e-7
+    
+    for iPt in range(nPtBins):
+        bin_idx = iPt + 1
+
+        rys = [hRawYields[iCut].GetBinContent(bin_idx) for iCut in range(nCuts)]
+        effPs = [hEffPrompt[iCut].GetBinContent(bin_idx) for iCut in range(nCuts)]
+        effFs = [hEffFD[iCut].GetBinContent(bin_idx) for iCut in range(nCuts)]
+        
+        suggested_skipped_cuts = []
+        last_valid_ry = None
+
+        for iCut in range(nCuts):
+            ry, eP, eF = rys[iCut], effPs[iCut], effFs[iCut]
+
+            # 1. Negative or zero raw yield or efficiencies: immediate skip
+            if ry <= EPS or eP <= EFF_THRESHOLD or eF <= EFF_THRESHOLD:
+                reason = "negative" if ry < 0 else "≈zero"
+                logger.warning('Cut %d pt %d: %s effP=%.3g effF=%.3g ry=%.3g -> skip', iCut, bin_idx, reason, eP, eF, ry)
+                suggested_skipped_cuts.append(iCut)
+                continue
+
+            # 2.1 Find the previous valid cut (with positive ry and efficiencies)
+            ry_prev = last_valid_ry 
+            
+            ry_next = None
+            # 2.2 Find the next valid cut (with positive ry and efficiencies)
+            for j in range(iCut + 1, nCuts):
+                if rys[j] > EPS and effPs[j] > EFF_THRESHOLD and effFs[j] > EFF_THRESHOLD:
+                    ry_next = rys[j]
+                    break
+
+            skip_this_cut = False
+
+            # 3.1 check if this cut is a "beginning valid cut" (no prev)
+            if ry_prev is None:
+                if ry_next is not None and abs(ry - ry_next) < EPS / 10:
+                    logger.warning('Skipping cut %d pt %d: ry=%.3g ≈ next_valid=%.3g', iCut, bin_idx, ry, ry_next)
+                    skip_this_cut = True
+                elif ry_next is not None and (ry < 0.01 * ry_next or ry > 100 * ry_next):
+                    logger.warning('Skipping cut %d pt %d: ry=%.3g extreme outlier compared to next valid=%.3g', iCut, bin_idx, ry, ry_next)
+                    skip_this_cut = True
+                elif ry_next is not None and abs(ry - ry_next) / max(abs(ry), EPS / 10) < 1e-3:
+                    logger.warning('Skipping cut %d pt %d: ry=%.3g ≈ next_valid=%.3g', iCut, bin_idx, ry, ry_next)
+                    skip_this_cut = True
+
+            # 3.2 When as a "last valid cut" (no next)
+            elif ry_next is None:
+                if ry_prev is not None and abs(ry - ry_prev) / max(abs(ry), EPS / 10) < 1e-3:
+                    logger.warning('Skipping cut %d pt %d: negligible change from prev valid', iCut, bin_idx)
+                    skip_this_cut = True
+                elif ry < 0.01 * ry_prev or ry > 100 * ry_prev:
+                    logger.warning('Skipping cut %d pt %d: ry=%.3g extreme outlier compared to prev valid=%.3g', iCut, bin_idx, ry, ry_prev)
+                    skip_this_cut = True
+                elif ry_prev is not None and abs(ry - ry_prev) / max(abs(ry), EPS / 10) < 1e-3:
+                    logger.warning('Skipping cut %d pt %d: ry=%.3g ≈ prev_valid=%.3g', iCut, bin_idx, ry, ry_prev)
+                    skip_this_cut = True
+
+            # 3.3 When this cut is "in the middle" of two valid cuts, check if it's a significant outlier compared to them
+            else:
+                denom = max(abs(ry), EPS / 100)
+                # Negligible change compared to both neighbors
+                if abs(ry - ry_prev) / denom < 1e-3 and abs(ry - ry_next) / denom < 1e-3:
+                    logger.warning('Skipping cut %d pt %d: negligible change both sides', iCut, bin_idx)
+                    skip_this_cut = True
+                else:
+                    # Significantly outside the range defined by neighbors
+                    lo, hi = min(ry_prev, ry_next), max(ry_prev, ry_next)
+                    if ry < 0.8 * lo or ry > 1.2 * hi:
+                        logger.warning('Skipping cut %d pt %d: ry=%.3g outside [%.3g, %.3g]', iCut, bin_idx, ry, 0.8 * lo, 1.2 * hi)
+                        skip_this_cut = True
+                    elif ry < 0.01 * lo or ry > 100 * hi:
+                        logger.warning('Skipping cut %d pt %d: ry=%.3g extreme outlier compared to neighbors', iCut, bin_idx, ry)
+                        skip_this_cut = True
+
+            # 4. If this cut is suggested to be skipped, add it to the list
+            if skip_this_cut:
+                suggested_skipped_cuts.append(iCut)
+            else:
+                # Otherwise, record it as the last valid cut for the next iterations
+                last_valid_ry = ry
+
+        suggested_skipped_cuts_pts.append(suggested_skipped_cuts)
+
+    for iPt, cuts in enumerate(suggested_skipped_cuts_pts):
+        logger.info('pT bin %d suggested skip cuts: %s', iPt + 1, cuts)
+        
+    return suggested_skipped_cuts_pts
 
 def minimise_chi2(config, ptmins, ptmaxs, hRawYields, hEffPrompt, hEffFD, inputPath, cutsetFiles, systematics, output_dir=None):
 
@@ -71,13 +165,13 @@ def minimise_chi2(config, ptmins, ptmaxs, hRawYields, hEffPrompt, hEffFD, inputP
                     last_FD_score_cut = cutsetConfig['ScoreFD']['min'][iPt]
                 else:
                     if last_FD_score_cut == cutsetConfig['ScoreFD']['min'][iPt]:
-                        logger(f'Skipping the duplicate cut set {iCut} for pt {ptMin:.1f}-{ptMax:.1f}', level='WARNING')
+                        logger.warning('Skipping the duplicate cut set %d for pt %.1f-%.1f', iCut, ptMin, ptMax)
                         continue
                     last_FD_score_cut = cutsetConfig['ScoreFD']['min'][iPt]
 
             # also skip cuts as suggested by the check
             if iCut in suggested_skipped_cuts_pts[iPt] and config.get('minimisation', {}).get('apply_suggested_skips', False):
-                logger(f'Skipping cut set {iCut} for pt {ptMin:.1f}-{ptMax:.1f} as suggested by check', level='WARNING')
+                logger.warning('Skipping cut set %d for pt %.1f-%.1f as suggested by check', iCut, ptMin, ptMax)
                 continue
 
             Raw = hRaw.GetBinContent(iPt+1)
@@ -86,7 +180,7 @@ def minimise_chi2(config, ptmins, ptmaxs, hRawYields, hEffPrompt, hEffFD, inputP
 
             # if skip_cuts is defined check if the cut number is present for that pt
             if iPt < len(skip_cuts_pts) and iCut in skip_cuts_pts[iPt]:
-                logger(f'Skipping cut set {iCut} for pt {ptMin:.1f}-{ptMax:.1f} with raw yield {Raw}, eff prompt {EffP}, eff FD {EffF}', level='WARNING')
+                logger.warning('Skipping cut set %d for pt %.1f-%.1f with raw yield %s, eff prompt %s, eff FD %s', iCut, ptMin, ptMax, Raw, EffP, EffF)
                 continue
 
             listRawYield.append(hRaw.GetBinContent(iPt+1))
@@ -98,7 +192,7 @@ def minimise_chi2(config, ptmins, ptmaxs, hRawYields, hEffPrompt, hEffFD, inputP
             oCuts.append(iCut)
 
         if systematics:
-            logger(f'Applying systematics: {systematics}', level='WARNING')
+            logger.warning('Applying systematics: %s', systematics)
             # Remove the loosest 3 cuts if 'minus3low' or 'minus' is in systematics
             if systematics == 'minus3low' or systematics == 'minus3':
                 listRawYield     = listRawYield[2:]
@@ -158,9 +252,9 @@ def minimise_chi2(config, ptmins, ptmaxs, hRawYields, hEffPrompt, hEffFD, inputP
                 listEffFDUnc     = [x for i, x in enumerate(listEffFDUnc) if i % 4 == 0]
 
         nSets = len(listRawYield)
-        logger(f'Pt: {ptMin:.1f}-{ptMax:.1f}, iPt: {iPt+1}, number of eff files: {len(listEffPrompt)}', level='INFO')
+        logger.info('Pt: %.1f-%.1f, iPt: %d, number of eff files: %d', ptMin, ptMax, iPt + 1, len(listEffPrompt))
         for i in range(len(listEffPrompt)):
-            logger(f'({oCuts[i]}, {i+1}) Eff Prompt: {listEffPrompt[i]:.6f}    Eff FD: {listEffFD[i]:.6f}    Raw Yield: {listRawYield[i]:.2f}', level='DEBUG')
+            logger.debug('(%d, %d) Eff Prompt: %.6f    Eff FD: %.6f    Raw Yield: %.2f', oCuts[i], i + 1, listEffPrompt[i], listEffFD[i], listRawYield[i])
 
         corrYields, covMatrixCorrYields, chiSquare, matrices = \
             GetMinimisation(listEffPrompt, listEffFD, listRawYield, listEffPromptUnc, listEffFDUnc, listRawYieldUnc)
@@ -349,7 +443,7 @@ def minimise_chi2(config, ptmins, ptmaxs, hRawYields, hEffPrompt, hEffFD, inputP
     for covElem in product(range(2), range(2)):
         hCovCorrYields[covElem[0]][covElem[1]].Write()
     for iPt, (ptmin, ptmax) in enumerate(zip(ptmins, ptmaxs)):
-        logger(f'Saving cut variation results for pt {ptmin:.1f}-{ptmax:.1f} GeV/c')
+        logger.info('Saving cut variation results for pt %.1f-%.1f GeV/c', ptmin, ptmax)
         outFile.mkdir(f"pt{ptmin:.1f}_{ptmax:.1f}")
         outFile.cd(f"pt{ptmin:.1f}_{ptmax:.1f}")
         cFinalResPt[iPt].Write()

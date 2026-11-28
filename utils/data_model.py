@@ -93,6 +93,8 @@ def get_sparse_dict(sparse_name, dmeson):
             'MeanPtA': 7,
             'MeanPtB': 8,
             'PtProduct': 9,
+            'NTracksA': 10,
+            'NTracksB': 11,
         }
     elif sparse_name == 'hCharmBulk': # preprocessed sparse from hCharmBulkCorrelations
         return {
@@ -129,8 +131,8 @@ def get_sparse_dict(sparse_name, dmeson):
             if sparse_name == "RecoPrompt" or sparse_name == "RecoFD" or sparse_name == "RecoRefl" or sparse_name == "RecoReflPrompt" or sparse_name == "RecoReflFD":
                 return {
                     'ScoreBkg': 0,
-                    'ScoreFD': 1,      # verified: BDT score non-prompt.
-                    'ScorePrompt': 2,  # verified: BDT score prompt.
+                    'ScoreFD': 2,      # verified: BDT score non-prompt.
+                    'ScorePrompt': 1,  # verified: BDT score prompt.
                     'Mass': 3,
                     'Pt': 4,
                     'Y': 5,

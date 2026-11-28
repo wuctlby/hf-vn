@@ -5,6 +5,7 @@ import shutil
 from utils_common import bin_label, open_yaml, run_directory
 from utils_label import SIDES
 from utils_eff import compute_eff
+from utils_log import elapsed, logger
 from ROOT import TFile  # pylint: disable=import-error,no-name-in-module
 
 # proj_mc writes these ROOT names (matching src/); compute_eff expects the dev key names.
@@ -35,6 +36,7 @@ def compute_efficiency(config_path, inputFile, model="regular"):
             outputHistos, cEff = compute_eff(ptBins, inputHistos)
         outFileName = run_directory(config) / 'effs' / filename
         write_efficiency(outFileName, outputHistos, cEff)
+        logger.info('Computed efficiencies -> %s (%s)', outFileName, elapsed())
 
     #_____________________________________________________________________________________
     # charm bulk model
@@ -62,6 +64,7 @@ def compute_efficiency(config_path, inputFile, model="regular"):
                 range_dir = run_directory(config) / 'effs' / side / bin_label(low, high, 100)
                 range_dir.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(outFileName, range_dir / filename)
+        logger.info('Computed charm_bulk efficiencies for %s (%s)', filename, elapsed())
     else:
         raise ValueError(f'Unknown efficiency model: {model}')
 

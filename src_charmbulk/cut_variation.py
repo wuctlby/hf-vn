@@ -8,12 +8,14 @@ inputs for the requested layout before calling it.
   charm_bulk  raw_yields/<side>/<range>/... + effs/<side>/<range>/... -> cutVar/<side>/<range>/cutVar.root
 """
 import argparse
+import sys
 
+from alive_progress import alive_bar
 import ROOT
 
-from utils_common import (bin_label, check_edges, cutset_paths, get_object,
-                          mean_pt_bins, open_root, open_yaml, run_directory)
+from utils_common import (bin_label, cutset_paths, get_object, open_yaml, run_directory)
 from utils_label import SIDES
+from utils_log import elapsed, logger
 from utils_cutvar import minimise_chi2
 
 
@@ -33,17 +35,28 @@ def cut_variation(config, model='charm_bulk'):
         efficiency_files = [run / 'effs' / f'eff_{suffix}.root' for suffix in suffixes]
         run_minimisation(config, ptmins, ptmaxs, raw_yield_files, efficiency_files,
                          cutsets, run / 'cutVar')
+        logger.info('Finished cut variation (regular) in %s', elapsed())
     elif model == 'charm_bulk':
         edges = config.get("projections", {}).get("proj_data_charmbulk", {}).get("selections", {}).get("meanPtBins")
-        for side in SIDES:
-            for low, high in zip(edges[:-1], edges[1:]):
-                label = bin_label(low, high, 100)
-                raw_yield_files = [run / 'raw_yields' / side / label / f'raw_yields_{suffix}.root'
-                                   for suffix in suffixes]
-                efficiency_files = [run / 'effs' / side / label / f'eff_{suffix}.root'
-                                    for suffix in suffixes]
-                run_minimisation(config, ptmins, ptmaxs, raw_yield_files, efficiency_files,
-                                 cutsets, run / 'cutVar' / side / label)
+        total = len(SIDES) * (len(edges) - 1)
+        done = 0
+        with alive_bar(total, title='cut_variation', receipt=False,
+                       disable=not sys.stdout.isatty()) as bar:
+            for side in SIDES:
+                for low, high in zip(edges[:-1], edges[1:]):
+                    label = bin_label(low, high, 100)
+                    raw_yield_files = [run / 'raw_yields' / side / label / f'raw_yields_{suffix}.root'
+                                       for suffix in suffixes]
+                    efficiency_files = [run / 'effs' / side / label / f'eff_{suffix}.root'
+                                        for suffix in suffixes]
+                    run_minimisation(config, ptmins, ptmaxs, raw_yield_files, efficiency_files,
+                                     cutsets, run / 'cutVar' / side / label)
+                    done += 1
+                    bar.text(f'{side}/{label}')
+                    bar()
+                    if not sys.stdout.isatty():
+                        print(f'[STATUS] {done}/{total} {side}/{label}', flush=True)
+        logger.info('Finished cut variation (%d selections) in %s', total, elapsed())
     else:
         raise ValueError(f'Unknown cut variation model: {model}')
 

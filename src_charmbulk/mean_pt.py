@@ -6,7 +6,8 @@ import ROOT
 
 from utils_common import bin_label, histogram, open_yaml, run_directory, write_object
 from utils_label import SIDES
-from utils_yfrac import read_corrected_yields
+from utils_pt_fraction import read_corrected_yields
+from utils_log import elapsed, logger
 
 
 #100 ── core: event-weighted mean pT ────────────────────────────────────
@@ -39,7 +40,7 @@ def _bulk_mean_pt(config):
     with ROOT.TFile.Open(str(run / 'projs' / 'proj_bulk' / 'proj_bulk.root')) as source, \
             ROOT.TFile.Open(str(directory / 'mean_pT.root'), 'RECREATE') as output:
         for side in SIDES:
-            means, n_events, n_tracks, mean_trks = [], [], [], []
+            means, n_events, n_tracks, mean_trks, same_means = [], [], [], [], []
             for low, high in zip(edges[:-1], edges[1:]):
                 path = f'{side}/{bin_label(low, high, 100)}/hMeanPtVsNTrk'
                 hist = source.Get(path)
@@ -57,10 +58,19 @@ def _bulk_mean_pt(config):
                 n_events.append(n_ev)
                 n_tracks.append(n_tr)
                 mean_trks.append(mean_trk)
+                same_path = f'{side}/{bin_label(low, high, 100)}/hMeanPtSame'
+                same = source.Get(same_path)
+                if not same:
+                    raise KeyError(f'{same_path} missing in proj_bulk.root')
+                if not np.isclose(same.Integral(), n_ev, rtol=1e-12, atol=0):
+                    raise ValueError(f'Same- and opposite-side event counts disagree in {same_path}')
+                same_means.append(sum(same.GetBinContent(index) * same.GetBinCenter(index)
+                                      for index in range(1, same.GetNbinsX() + 1)) / n_ev)
             write_object(output, side, histogram('hMeanPt', edges, means), 'hMeanPt')
             write_object(output, side, histogram('hNevents', edges, n_events), 'hNevents')
             write_object(output, side, histogram('hNtracks', edges, n_tracks), 'hNtracks')
-            write_object(output, side, histogram('hMeanPtOvOvTrk', edges, mean_trks), 'hMeanPtOvOvTrk')
+            write_object(output, side, histogram('hMeanPtTrkWeighted', edges, mean_trks), 'hMeanPtTrkWeighted')
+            write_object(output, side, histogram('hMeanPtSame', edges, same_means), 'hMeanPtSame')
     return directory / 'mean_pT.root'
 
 
@@ -107,9 +117,13 @@ def calculate_mean_pt(config, model='bulk', method='yield_weights'):
     """
     config = open_yaml(config)
     if model == 'bulk':
-        return _bulk_mean_pt(config)
+        out = _bulk_mean_pt(config)
+        logger.info('Computed bulk mean pT -> %s (%s)', out, elapsed())
+        return out
     if model == 'd':
-        return _d_mean_pt(config, method)
+        out = _d_mean_pt(config, method)
+        logger.info('Computed D mean pT (%s) -> %s (%s)', method, out, elapsed())
+        return out
     raise ValueError(f'Unknown mean-pT model: {model}')
 
 

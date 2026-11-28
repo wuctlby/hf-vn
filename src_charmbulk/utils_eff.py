@@ -1,9 +1,8 @@
 import ctypes
-import os
 import ROOT
-import yaml
 import numpy as np
 from ROOT import TH1F, TLegend, TCanvas  # pylint: disable=import-error,no-name-in-module
+from utils_plot import SetObjectStyle, set_global_style
 
 
 def eval_eff(recoCounts, genCounts, recoCountsError, genCountsError):
@@ -55,6 +54,7 @@ def compute_eff(ptBins, inputHistos):
     - cEff: the canvas on which the efficiency histograms are drawn.
     '''
     ROOT.gROOT.SetBatch(True)
+    set_global_style()
     nPtBins = len(ptBins)
     if nPtBins < 2 or len(inputHistos) != nPtBins-1:
         raise ValueError('Expected one set of input histograms per pT bin')
@@ -68,6 +68,13 @@ def compute_eff(ptBins, inputHistos):
         hYieldFDGen      = TH1F('hYieldFDGen',      ';#it{p}_{T} (GeV/#it{c}); # Generated MC', nPtBins-1, np.asarray(ptBins, 'd'))
         hYieldPromptReco = TH1F('hYieldPromptReco', ';#it{p}_{T} (GeV/#it{c}); # Reco MC',      nPtBins-1, np.asarray(ptBins, 'd'))
         hYieldFDReco     = TH1F('hYieldFDReco',     ';#it{p}_{T} (GeV/#it{c}); # Reco MC',      nPtBins-1, np.asarray(ptBins, 'd'))
+
+    SetObjectStyle(hEffPrompt, markerstyle=20, markercolor=ROOT.kOrange + 1, markersize=1., linecolor=ROOT.kOrange + 1)
+    SetObjectStyle(hEffFD, markerstyle=21, linestyle=2, markercolor=ROOT.kAzure + 2, markersize=1., linecolor=ROOT.kAzure + 2)
+    SetObjectStyle(hYieldPromptGen, color=ROOT.kRed + 1, markerstyle=20)
+    SetObjectStyle(hYieldFDGen, color=ROOT.kAzure + 4, markerstyle=21, markersize=1.5, linewidth=2, linestyle=7)
+    SetObjectStyle(hYieldPromptReco, color=ROOT.kRed + 1, markerstyle=20)
+    SetObjectStyle(hYieldFDReco, color=ROOT.kAzure + 4, markerstyle=21, markersize=1.5, linewidth=2, linestyle=7)
 
     #_____________________________________________________________________________________
     # Compute efficiency

@@ -28,7 +28,8 @@ import ROOT
 from utils_common import (bin_label, histogram, open_yaml, run_directory,
                           write_covariance, write_object)
 from utils_label import PARTICLE_MASSES, SIDES
-from utils_yfrac import draw_fraction_canvas, read_corrected_yields
+from utils_pt_fraction import draw_fraction_canvas, read_corrected_yields
+from utils_log import elapsed, logger
 
 ROOT.gROOT.SetBatch(True)
 ROOT.TH1.AddDirectory(False)
@@ -219,7 +220,9 @@ def pt_fraction(config, model='charm_bulk'):
                              ptBins, method, Dmeson, f'{side} {label}')
         else:
             raise ValueError(f'Unknown yield fraction model: {model}')
-    return output_directory / 'fraction.root'
+    out = output_directory / 'fraction.root'
+    logger.info('Computed pT fractions (%s, %s) -> %s (%s)', model, method, out, elapsed())
+    return out
 
 
 if __name__ == '__main__':

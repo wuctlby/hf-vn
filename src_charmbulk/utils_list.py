@@ -26,10 +26,10 @@ def list_files(input_path, prefix='AnalysisResults', suffix='.root', exfix='', s
             else:
                 missing(path)
 
-    def visit(value):
+    def visit(value, base_dir=None):
         path = Path(value).expanduser()
         if not path.is_absolute():
-            path = Path.home() / path
+            path = (base_dir or Path.cwd()) / path
         if not path.exists():
             missing(path)
             return
@@ -47,7 +47,7 @@ def list_files(input_path, prefix='AnalysisResults', suffix='.root', exfix='', s
             active.add(path)
             for line in path.read_text().splitlines():
                 if line.strip() and not line.lstrip().startswith('#'):
-                    visit(line.strip())
+                    visit(line.strip(), path.parent)
             active.remove(path)
         else:
         # file
