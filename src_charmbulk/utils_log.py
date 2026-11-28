@@ -72,7 +72,7 @@ def _init_logger() -> logging.Logger:
     logging_logger = logging.getLogger(__name__)
     logging_logger.propagate = False
     if not logging_logger.handlers:
-        level_name = os.environ.get('DSH_LOG_LEVEL', 'INFO').upper()
+        level_name = os.environ.get('CAS_LOG_LEVEL', 'INFO').upper()
         logging_logger.setLevel(getattr(logging, level_name, logging.INFO))
         sh = logging.StreamHandler(sys.stdout)
         sh.setFormatter(_Formatter(use_color=sys.stdout.isatty()))
