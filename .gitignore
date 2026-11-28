@@ -30,4 +30,4 @@ test*
 # Charm-bulk source regressions and local validation artifacts
 !tests/
 !tests/test_charmbulk.py
-/validation/
+/validation*/
