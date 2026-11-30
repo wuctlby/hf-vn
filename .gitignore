@@ -31,3 +31,5 @@ test*
 !tests/
 !tests/test_charmbulk.py
 /validation*/
+GLOSSARY.md
+/docs/
