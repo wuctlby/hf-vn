@@ -16,45 +16,24 @@ MAX_MERGE_WORKERS = 4          # Upper cap on concurrent hadd processes
 MERGE_RETRIES = 2              # Sequential downgrade retries: chunk 16 -> 8 -> 4
 MAX_FINAL_BINS = 16_000_000    # Per-shard non-zero bin ceiling (~1 GiB TBufferFile margin)
 
-# Declarative spec for non-MC sparses; MC categories follow a uniform naming rule.
-MC_SPARSES = frozenset({
-    'RecoPrompt', 'RecoFD', 'RecoRefl',
-    'GenPrompt', 'GenFD',
-})
-
-
 # ── Part 1: Isolated per-file sparse preprocessing ───────────────────────────
 
+def _split_root_path(path):
+    """Split ``<directory>/<object>`` into its two components."""
+    directory, _, object_name = path.rpartition('/')
+    return directory, object_name
+
+
 def _load_sparse_spec(ar_file, name, particle):
-    """Return (sparse, axes, kept_axes, datatype, dest_dir, obj_name)."""
+    """Return (sparse, axes, spec) for one configured raw sparse."""
+    from utils_data_model import get_sparse_spec
     from utils_thn import get_sparse
-    from utils_data_model import derived_axes, get_sparse_dict
 
-    if name == 'CharmBulk':
-        sparse, axes = get_sparse(ar_file, name='CharmBulk', particle=particle, preprocessed=False)
-        kept_axes = [axes[var] for var in get_sparse_dict('hCharmBulk', particle)]
-        logger.debug('Loaded DATA sparse %s: %d dimensions, kept_axes=%s', name, len(kept_axes), kept_axes)
-        logger.debug('DATA sparse axes: %s', {k: v for k, v in axes.items()})
-        return sparse, axes, kept_axes, 'DATA', 'CharmBulk', 'hCharmBulk'
-
-    if name == 'Bulk':
-        sparse, axes = get_sparse(ar_file, name='Bulk', particle=particle, preprocessed=False)
-        kept_axes = list(range(sparse.GetNdimensions()))
-        logger.debug('Loaded DATA sparse %s: %d dimensions, kept_axes=%s', name, len(kept_axes), kept_axes)
-        logger.debug('DATA sparse axes: %s', {k: v for k, v in axes.items()})
-        return sparse, axes, kept_axes, 'DATA', 'Bulk', 'hBulk'
-
-    if name in MC_SPARSES:
-        sparse, axes = get_sparse(ar_file, name, particle, preprocessed=False)
-        missing = [var for var in derived_axes[name] if var not in axes]
-        if missing:
-            raise ValueError(f'{name}: derived_axes vars {missing} not resolved from sparse axes {sorted(axes)}')
-        kept_axes = [axes[var] for var in derived_axes[name]]
-        logger.debug('Loaded MC sparse %s: %d dimensions, kept_axes=%s', name, len(kept_axes), kept_axes)
-        logger.debug('MC sparse axes: %s', {k: v for k, v in axes.items()})
-        return sparse, axes, kept_axes, 'MC', name, f'hSparse{name}'
-
-    raise ValueError(f'Unknown preprocess sparse: {name}')
+    spec = get_sparse_spec(name, particle)
+    sparse, axes = get_sparse(ar_file, name=name, particle=particle, preprocessed=False)
+    logger.debug('Loaded %s sparse %s: %d dimensions; axes=%s',
+                 spec.datatype, name, sparse.GetNdimensions(), axes)
+    return sparse, axes, spec
 
 
 def _write_sparse(path, mode, destination, object_name, sparse):
@@ -81,7 +60,6 @@ def process_file(config, input_cfg, filename, job_name, output_dir):
         select_mc_category,
         set_range,
     )
-    from utils_data_model import BULK_3D_AXES
 
     ROOT.gROOT.SetBatch(True)
     ROOT.TH1.AddDirectory(False)
@@ -99,39 +77,40 @@ def process_file(config, input_cfg, filename, job_name, output_dir):
         for name in input_cfg['sparses']:
             sparse = None
             try:
-                sparse, axes, kept_axes, datatype, dest_dir, obj_name = _load_sparse_spec(
-                    ar_file, name, particle
-                )
+                sparse, axes, spec = _load_sparse_spec(ar_file, name, particle)
 
                 # === DIY process for bulk sparses ============================================================
                 if name == 'Bulk':
-                    jobs_dir = output_dir / 'bulk' / datatype / 'jobs'
+                    jobs_dir = output_dir / 'bulk' / spec.datatype / 'jobs'
                     jobs_dir.mkdir(parents=True, exist_ok=True)
                     out_path = jobs_dir / f'{job_name}.root'
                     with preserve_ranges(sparse):
                         apply_selections(sparse, axes, input_cfg.get('selections'), 0, n_pt_bins)
 
-                        # 1. 2D MeanPtA vs MeanPtB projection (X=MeanPtA, Y=MeanPtB)
-                        # event weighted mean pT studies
-                        h_axb = sparse.Projection(axes['MeanPtB'], axes['MeanPtA'], 'E')
-                        h_axb.SetDirectory(0)
-                        ROOT.SetOwnership(h_axb, True)
-                        try:
-                            mode = 'UPDATE' if out_path in produced_bins else 'RECREATE'
-                            _write_sparse(out_path, mode, dest_dir, 'hMeanPtAxB', h_axb)
-                            produced_bins.setdefault(out_path, 0)
-                        finally:
-                            del h_axb
-                        
-                        # 2. 2 ge 3D projections: (MeanPtA, MeanPtB, NTracksB) and (MeanPtB, MeanPtA, NTracksA)
-                        # track-weighted mean pT / NTracks-binned event group studies
-                        for _, (sparse_name, axes_names) in BULK_3D_AXES.items():
-                            kept_axes_arr = array('i', [axes[ax] for ax in axes_names])
+                        # Derived entries are written in declaration order; the 2D
+                        # MeanPtA-vs-MeanPtB joint uses the TH2 projection, the rest are
+                        # 3D THnSparse projections (axis-tuple length decides).
+                        for dest_path, derived_axes in spec.derived.values():
+                            dest_dir, obj_name = _split_root_path(dest_path)
+                            missing = [var for var in derived_axes if var not in axes]
+                            if missing:
+                                raise ValueError(
+                                    f'{name}: derived axes {missing} not resolved from sparse axes {sorted(axes)}')
                             reduced = None
                             try:
-                                reduced = sparse.Projection(len(kept_axes_arr), kept_axes_arr, 'EO')
-                                _write_sparse(out_path, 'UPDATE', dest_dir, sparse_name, reduced)
-                                produced_bins[out_path] += int(reduced.GetNbins())
+                                if len(derived_axes) == 2:  # ROOT two-axis projection takes (Y, X)
+                                    reduced = sparse.Projection(axes[derived_axes[1]], axes[derived_axes[0]], 'E')
+                                    reduced.SetDirectory(0)
+                                    ROOT.SetOwnership(reduced, True)
+                                else:
+                                    kept_axes_arr = array('i', [axes[var] for var in derived_axes])
+                                    reduced = sparse.Projection(len(kept_axes_arr), kept_axes_arr, 'EO')
+                                mode = 'UPDATE' if out_path in produced_bins else 'RECREATE'
+                                _write_sparse(out_path, mode, dest_dir, obj_name, reduced)
+                                produced_bins[out_path] = (
+                                    produced_bins.get(out_path, 0)
+                                    + (int(reduced.GetNbins()) if len(derived_axes) > 2 else 0)
+                                )
                             finally:
                                 release_thn(reduced)
                                 del reduced
@@ -139,26 +118,28 @@ def process_file(config, input_cfg, filename, job_name, output_dir):
                 # ================================================================================================
 
                 # === generic process for all other sparses ===================================================
-                kept_axes_arr = array('i', kept_axes)
+                dest_path, derived_axes = spec.derived[name]
+                dest_dir, obj_name = _split_root_path(dest_path)
+                missing = [var for var in derived_axes if var not in axes]
+                if missing:
+                    raise ValueError(f'{name}: derived axes {missing} not resolved from sparse axes {sorted(axes)}')
+                kept_axes_arr = array('i', [axes[var] for var in derived_axes])
 
                 for index, (low, high) in enumerate(zip(pt_bins[:-1], pt_bins[1:])):
-                    if name == 'Bulk' and index > 0:
-                        continue
-
-                    folder = 'bulk' if name == 'Bulk' else bin_label(low, high)
-                    jobs_dir = output_dir / folder / datatype / 'jobs'
+                    folder = bin_label(low, high)
+                    jobs_dir = output_dir / folder / spec.datatype / 'jobs'
                     jobs_dir.mkdir(parents=True, exist_ok=True)
                     out_path = jobs_dir / f'{job_name}.root'
 
                     reduced = None
                     try:
                         with preserve_ranges(sparse):
-                            if datatype == 'MC':
-                                select_mc_category(sparse, axes, name)
+                            if spec.datatype == 'MC':
+                                select_mc_category(sparse, axes, name, particle)
                             if 'Pt' in axes:
                                 set_range(sparse, axes, 'Pt', [low, high])
                             apply_selections(sparse, axes, input_cfg.get('selections'), index, n_pt_bins)
-                            reduced = sparse.Projection(len(kept_axes), kept_axes_arr, 'EO')
+                            reduced = sparse.Projection(len(kept_axes_arr), kept_axes_arr, 'EO')
 
                         mode = 'UPDATE' if out_path in produced_bins else 'RECREATE'
                         _write_sparse(out_path, mode, dest_dir, obj_name, reduced)

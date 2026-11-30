@@ -34,8 +34,28 @@ from utils_runner import CHECKPOINT, CacheStore, Fingerprinter, MARKER, save_jso
 from utils_tasks import TASK_GROUPS, TASKS_BASE
 
 _ECHO_LOCK = threading.Lock()
+_TIMESTAMP_RE = re.compile(r'^\s*\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?\s*')
 
 TAG_SKIP = frozenset({'tags', '_test', 'preprocess', 'projs'})
+
+
+def _echo_line(clean, seen_warns=None):
+    """Echo one captured subprocess line, deduplicating warnings per task.
+
+    ``| WARNING |`` lines are deduplicated on the text left after stripping the
+    leading timestamp; ``Traceback`` and ``Error in <`` lines always echo. Pass
+    ``seen_warns=None`` to disable deduplication for standalone calls.
+    """
+    body = _TIMESTAMP_RE.sub('', clean)
+    with _ECHO_LOCK:
+        if '| WARNING |' in clean:
+            if seen_warns is not None:
+                if body in seen_warns:
+                    return
+                seen_warns.add(body)
+        elif not (clean.lstrip().startswith('Traceback') or 'Error in <' in clean):
+            return
+        print(clean.rstrip('\r\n'), flush=True)
 
 
 # ── Block 3: TaskExecutor (Sandbox Wiring, Subprocess & Parallelism) ──────────
@@ -84,10 +104,11 @@ class TaskExecutor:
         env = {**os.environ, 'CAS_RUNNER_ROOT': str(sandbox), 'PYTHONUNBUFFERED': '1'}
         log_path = self.logs_dir / f'{task.name}.log'
         t0 = time.monotonic() # timmer for this task
+        seen_warns = set()  # shared by every cutset of this task, so one warning echoes once
         with log_path.open('w', encoding='utf-8', buffering=1) as log_file:
             if task.expand == 'cutset':
                 warns = self._run_cutsets(task, sandbox, cutset_source_dir, env, log_file, log_path,
-                                          checkpoint=checkpoint, resume=resume)
+                                          checkpoint=checkpoint, resume=resume, seen_warns=seen_warns)
             else:
                 cmd = [sys.executable, str(task.script_path), self.config_path]
                 if task.script in ('efficiencies.py', 'mass_fit.py'):
@@ -102,7 +123,7 @@ class TaskExecutor:
                         def _on_status(msg):
                             bar.text(msg)
                             bar()
-                        warns = self._run_cmd(cmd, env, log_file, on_status=_on_status)
+                        warns = self._run_cmd(cmd, env, log_file, on_status=_on_status, seen_warns=seen_warns)
                 except Exception:
                     log_file.flush()
                     logger.error('[FAIL] %s (log: %s)\n%s', task.name, log_path, read_tail(log_path).rstrip())
@@ -110,11 +131,12 @@ class TaskExecutor:
         return elapsed(t0), warns
 
     @staticmethod
-    def _run_cmd(cmd, env, log_file, on_status=None) -> int:
+    def _run_cmd(cmd, env, log_file, on_status=None, seen_warns=None) -> int:
         """Stream one subprocess: route [STATUS] to progress bar and clean text to log."""
         warns = 0
         last_status_log = 0.0
         last_phase = ''
+        seen_warns = set() if seen_warns is None else seen_warns
         proc = subprocess.Popen(
             cmd, cwd=REPO, env=env,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -136,14 +158,13 @@ class TaskExecutor:
                 if '| WARNING |' in clean:
                     warns += 1
                 log_file.write(clean)
-                if ('| WARNING |' in clean or clean.lstrip().startswith('Traceback') or 'Error in <' in clean):
-                    with _ECHO_LOCK:
-                        print(clean.rstrip('\r\n'), flush=True)
+                _echo_line(clean, seen_warns)
         if proc.wait() != 0:
             raise subprocess.CalledProcessError(proc.returncode, cmd)
         return warns
 
-    def _run_cutsets(self, task, sandbox, cutset_source_dir, env, log_file, log_path, checkpoint=False, resume=False) -> int:
+    def _run_cutsets(self, task, sandbox, cutset_source_dir, env, log_file, log_path, checkpoint=False, resume=False,
+                     seen_warns=None) -> int:
         ids = self._cutset_ids(cutset_source_dir)
         if not ids:
             raise RuntimeError(f"Task '{task.name}' requires cutsets from make_yaml")
@@ -174,7 +195,7 @@ class TaskExecutor:
 
         def run_one(cid, cmd):
             with sub_logs[cid].open('w', encoding='utf-8') as f:
-                return cid, self._run_cmd(cmd, env, f)
+                return cid, self._run_cmd(cmd, env, f, seen_warns=seen_warns)
 
         futures = {}
         try:

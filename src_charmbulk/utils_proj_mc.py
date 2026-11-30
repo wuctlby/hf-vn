@@ -83,7 +83,7 @@ def load_mc(config, process, pt_index):
                     try:
                         raw_sparse, current_axes = get_sparse(ar_file, name=name, particle=particle, preprocessed=False)
                         with preserve_ranges(raw_sparse):
-                            select_mc_category(raw_sparse, current_axes, name)
+                            select_mc_category(raw_sparse, current_axes, name, particle)
                             set_range(raw_sparse, current_axes, 'Pt', [low, high])
                             apply_selections(raw_sparse, current_axes, entry.get('selections'), pt_index, nPtBins)
                             kept_axes = array('i', range(raw_sparse.GetNdimensions()))

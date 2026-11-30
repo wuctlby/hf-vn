@@ -1,11 +1,17 @@
 import math
-from utils_data_model import get_sparse_dict, BULK_3D_AXES, derived_axes, resolve_axes_from_titles
+
+from utils_data_model import (
+    CORE_AXES,
+    diff_axes,
+    get_sparse_spec,
+    resolve_axes_from_titles,
+)
 from utils_log import logger
 import ROOT
 
-#TODO: using META.yaml to store the axis order for each sparse type
-
 _unmatched_warned = set()
+_layout_warned = set()
+
 
 def release_thn(obj):
     """Free THnSparse chunks immediately and transfer C++ ownership to Python."""
@@ -19,6 +25,7 @@ def release_thn(obj):
     if isinstance(obj, ROOT.THnBase):
         obj.Reset()
     ROOT.SetOwnership(obj, True)
+
 
 def set_range(sparse, axes, variable, selected_range):
     """Set the range of the specified axis in the sparse
@@ -40,6 +47,7 @@ def set_range(sparse, axes, variable, selected_range):
         raise ValueError(f'Empty {variable} interval {selected_range} in {sparse.GetName()}')
     axis.SetRange(first, last)
 
+
 def pack_selections(sels):
     """Pack the YAML selection entries into a dictionary."""
     if isinstance(sels, dict):
@@ -52,6 +60,7 @@ def pack_selections(sels):
             raise ValueError(f'Duplicate selection: {entry}')
         result.update(entry)
     return result
+
 
 def apply_selections(sparse, axes, sels, pt_index, nPtbins):
     """Apply configured cuts on the axes available in this sparse."""
@@ -110,6 +119,7 @@ def apply_selections(sparse, axes, sels, pt_index, nPtbins):
         else:
             raise ValueError(f'Unknown selection: {name}')
 
+
 def apply_cutset(sparse, axes, cutset, pt_index):
     if not cutset:
         return
@@ -130,29 +140,26 @@ def apply_cutset(sparse, axes, cutset, pt_index):
             else:
                 logger.debug('ScorePrompt cut trivial and axis absent in sparse %s; skipping', sparse.GetName())
 
-def select_mc_category(sparse, axes, name):
-    """Restrict the sparse to the requested MC category, using the given axes order.
+
+def select_mc_category(sparse, axes, name, particle='Dzero'):
+    """Restrict the sparse to the requested MC category.
+
     Args:
         sparse (ROOT.THnSparse): The input sparse.
         axes (dict): Dictionary mapping variable names to axis indices.
-        name (str): The MC category name, e.g., 'RecoPrompt', 'RecoFD', 'RecoRefl', 'GenPrompt', 'GenFD'.
-    Returns:
-        None
+        name (str): The MC sparse name, e.g. 'RecoPrompt', 'RecoFD', 'GenFD'.
+        particle (str): Particle species alias; selects the SparseSpec.
+
+    The fixed-bin ranges come from ``spec.category_cuts``; particles that store
+    Prompt and FD as separate objects have no cuts and this becomes a no-op.
     """
-    if name == "RecoPrompt":
-        sparse.GetAxis(axes['Origin']).SetRange(2, 2)       # select prompt
-        sparse.GetAxis(axes['CandType']).SetRange(1, 2)     # select signal
-    elif name == "RecoFD":
-        sparse.GetAxis(axes['Origin']).SetRange(3, 3)       # select non-prompt
-        sparse.GetAxis(axes['CandType']).SetRange(1, 2)     # select signal
-    elif name == "RecoRefl":
-        sparse.GetAxis(axes['CandType']).SetRange(3, 4)     # select reflection
-    elif name == "GenPrompt":
-        sparse.GetAxis(axes['Origin']).SetRange(2, 2)       # select prompt
-    elif name == "GenFD":
-        sparse.GetAxis(axes['Origin']).SetRange(3, 3)       # select non-prompt
-    else:
-        raise ValueError(f'Unknown MC category: {name}')
+    spec = get_sparse_spec(name, particle)
+    for variable, (first, last) in spec.category_cuts.items():
+        if variable not in axes:
+            raise ValueError(
+                f'{name}: category cut axis {variable} not in sparse {sparse.GetName()} axes ({sorted(axes)})')
+        sparse.GetAxis(axes[variable]).SetRange(first, last)
+
 
 from contextlib import contextmanager
 @contextmanager
@@ -168,84 +175,134 @@ def preserve_ranges(sparse):
             # reset the range with SetRange(0, 0) if it was not selected before, underflow is not considered
             sparse.GetAxis(index).SetRange(first, last) if selected else sparse.GetAxis(index).SetRange(0, 0)
 
-def get_sparse(source, name='CharmBulk', particle='Dzero', preprocessed=False):
-    """Return sparse and axes dictionary, master function for all sparse types"""
-    if name == 'CharmBulk':
-        sparse, axes = get_charmbulk(source, particle, preprocessed)
-    elif name == 'Bulk':
-        sparse, axes = get_bulk(source, particle, preprocessed)
-    elif name in ('RecoPrompt', 'RecoFD', 'RecoRefl', 'GenPrompt', 'GenFD'):
-        sparse, axes = get_mc_sparse(source, name, particle, preprocessed)
-    else:
-        raise ValueError(f'Unsupported sparse name: {name}')
-    # if sparse.GetNdimensions() != len(axes):
-    #     raise ValueError(f'{name} axes do not match get_sparse_dict')
-    return sparse, axes
 
-def get_charmbulk(source, particle='Dzero', preprocessed=False):
-    """Return CharmBulk sparse and axes dictionary"""
-    if preprocessed:
-        sparse = source.Get('CharmBulk/hCharmBulk')
-        axes = get_sparse_dict('hCharmBulk', particle)
-    else:
-        sparse = source.Get('hf-task-pt-fluc-charm-hadrons/hCharmBulkCorrelations')
-        axes = get_sparse_dict('hCharmBulkCorrelations', particle)
-    if not sparse:
-        raise KeyError(f'CharmBulk missing from {source.GetName()} (preprocessed={preprocessed})')
-    return sparse, axes
+def _probe(source, paths, name, preprocessed):
+    """Return the first non-empty object among ``paths`` (ordered candidates)."""
+    for path in paths:
+        sparse = source.Get(path)
+        if sparse:
+            return sparse
+    raise KeyError(
+        f'{name} missing from {source.GetName()} (preprocessed={preprocessed}); probed {list(paths)}')
 
 
-def get_bulk(source, particle='Dzero', preprocessed=False):
-    """Return Bulk sparse(s) and axes dictionary."""
-    if preprocessed:
-        haxb = source.Get('Bulk/hMeanPtAxB')
-        if not haxb:
-            raise KeyError(f'Bulk/hMeanPtAxB missing from {source.GetName()}')
-        haxb.SetDirectory(0)
-        ROOT.SetOwnership(haxb, True)
-
-        sparses, axes = {'hMeanPtAxB': haxb}, {}
-        for side, (sparse_name, axes_names) in BULK_3D_AXES.items():
-            sparse = source.Get(f'Bulk/{sparse_name}')
-            if not sparse:
-                raise KeyError(f'Bulk/{sparse_name} missing from {source.GetName()}')
-            ROOT.SetOwnership(sparse, True)
-            sparses[side] = sparse
-            axes[side] = {name: i for i, name in enumerate(axes_names)}
-        return sparses, axes
-
-    sparse = source.Get('hf-task-pt-fluc-charm-hadrons/hMeanPtTrkAllColls')
-    if not sparse:
-        raise KeyError(f'Bulk missing from {source.GetName()} (preprocessed={preprocessed})')
-    return sparse, get_sparse_dict('hMeanPtTrkAllColls', particle)
+def _axis_titles(sparse):
+    return [sparse.GetAxis(index).GetTitle() for index in range(sparse.GetNdimensions())]
 
 
-def get_mc_sparse(source, name, particle='Dzero', preprocessed=False):
-    """Return MC sparse and axes dictionary"""
-    if particle not in ('Dzero', 'D0'):
-        raise ValueError(f'Configure the path for this {particle} species before using it')
-    if name not in derived_axes:
-        raise ValueError(f'Unknown MC sparse: {name}')
-    if preprocessed:
-        sparse = source.Get(f'{name}/hSparse{name}')
-    elif name in ('RecoPrompt', 'RecoFD', 'RecoRefl'):
-        sparse = source.Get('hf-task-d0/hBdtScoreVsMassVsPtVsPtBVsYVsOriginVsD0Type')
-    elif name in ('GenPrompt', 'GenFD'):
-        sparse = source.Get('hf-task-d0/hSparseAcc')
+def _required_axes(spec):
+    required = set(spec.category_cuts)
+    for _, derived_axes in spec.derived.values():
+        required.update(derived_axes)
+    return required
 
-    if not sparse:
-        raise KeyError(f'{name} missing from {source.GetName()} (preprocessed={preprocessed})')
 
-    if preprocessed and sparse.GetNdimensions() != len(derived_axes[name]):
-        raise ValueError(
-            f'{name} preprocessed sparse has {sparse.GetNdimensions()} axes, '
-            f'expected {len(derived_axes[name])} from derived_axes {derived_axes[name]}')
+def _single_title_variable(title):
+    """Variable name a single axis title maps to, or None (duplicates cannot occur)."""
+    axes, _ = resolve_axes_from_titles([title])
+    return next(iter(axes), None)
 
-    titles = [sparse.GetAxis(i).GetTitle() for i in range(sparse.GetNdimensions())]
-    axes, unmatched = resolve_axes_from_titles(titles)
+
+def _derived_axes(spec, name):
+    entry = spec.derived.get(name)
+    if entry is None:
+        raise ValueError(f'{name}: no derived output declared for this sparse (declared: {sorted(spec.derived)})')
+    return entry
+
+
+def _resolve_mc_axes(sparse, spec, name):
+    """Adopt title-resolved MC axes, warning once per layout; raise on required gaps."""
+    titles = _axis_titles(sparse)
+    resolved, unmatched = resolve_axes_from_titles(titles)
+    required = _required_axes(spec)
     for index, title in unmatched:
+        variable = _single_title_variable(title)
+        if variable in required:
+            raise ValueError(
+                f'{name}: axis title {title!r} at index {index} in {sparse.GetName()} ambiguously '
+                f'duplicates required axis {variable!r}')
         key = (sparse.GetName(), index, title)
         if key not in _unmatched_warned:
             _unmatched_warned.add(key)
             logger.warning('Unrecognized axis title %r at index %d in %s', title, index, sparse.GetName())
-    return sparse, axes
+
+    missing = sorted(required - set(resolved))
+    if missing:
+        raise ValueError(
+            f'{name}: required axes {missing} missing from resolved raw axes {sorted(resolved)} '
+            f'(diff: {diff_axes(spec.raw_axes, resolved)})')
+
+    differences = diff_axes(spec.raw_axes, resolved)
+    if differences:
+        key = (name, tuple(differences))
+        if key not in _layout_warned:
+            _layout_warned.add(key)
+            logger.warning('%s: raw axis layout differs from spec.raw_axes (%s); using resolved indices',
+                           name, ', '.join(differences))
+    return resolved
+
+
+def _validate_data_axes(sparse, spec, name):
+    """Trust ``raw_axes`` for DATA and cross-check the titles that can be recognized."""
+    ndim = sparse.GetNdimensions()
+    if ndim != len(spec.raw_axes):
+        raise ValueError(
+            f'{name}: raw sparse {sparse.GetName()} has {ndim} axes, expected {len(spec.raw_axes)} '
+            f'from raw_axes {list(spec.raw_axes)}')
+    axes = {variable: index for index, variable in enumerate(spec.raw_axes)}
+    titles = _axis_titles(sparse)
+    resolved, _ = resolve_axes_from_titles(titles)
+    for variable, index in resolved.items():
+        if variable not in axes:
+            logger.warning('%s: resolved axis %r at index %d is not declared in raw_axes %s; ignoring',
+                           name, variable, index, list(spec.raw_axes))
+            continue
+        if axes[variable] == index:
+            continue
+        message = (f'{name}: axis title for {variable} at index {index} disagrees with raw_axes index '
+                   f'{axes[variable]} in {sparse.GetName()} ({titles})')
+        if variable in CORE_AXES:
+            raise ValueError(message)
+        logger.warning(message)
+    return axes
+
+
+def _validate_preprocessed_axes(sparse, spec, name):
+    _, derived_axes = _derived_axes(spec, name)
+    axes = {variable: index for index, variable in enumerate(derived_axes)}
+    if sparse.GetNdimensions() != len(axes):
+        raise ValueError(
+            f'{name}: preprocessed sparse {sparse.GetName()} has {sparse.GetNdimensions()} axes, '
+            f'expected {len(axes)} from derived axes {list(derived_axes)}')
+    return axes
+
+
+def _get_preprocessed_bundle(source, spec, name):
+    """Load every derived object of a multi-output spec (Bulk), with its own axes."""
+    bundle, axes = {}, {}
+    for key, (path, derived_axes) in spec.derived.items():
+        obj = _probe(source, (path,), key, preprocessed=True)
+        if isinstance(obj, ROOT.THnBase):
+            ROOT.SetOwnership(obj, True)
+        else:
+            obj.SetDirectory(0)
+            ROOT.SetOwnership(obj, True)
+        bundle[key] = obj
+        axes[key] = {variable: index for index, variable in enumerate(derived_axes)}
+    return bundle, axes
+
+
+def get_sparse(source, name='CharmBulk', particle='Dzero', preprocessed=False):
+    """Return ``(sparse, axes)`` for a declared sparse, raw or preprocessed."""
+    spec = get_sparse_spec(name, particle)
+    if preprocessed:
+        if len(spec.derived) > 1:
+            return _get_preprocessed_bundle(source, spec, name)
+        path, _ = _derived_axes(spec, name)
+        sparse = _probe(source, (path,), name, preprocessed=True)
+        return sparse, _validate_preprocessed_axes(sparse, spec, name)
+
+    sparse = _probe(source, spec.raw_paths, name, preprocessed=False)
+    if spec.auto_resolve:
+        return sparse, _resolve_mc_axes(sparse, spec, name)
+    return sparse, _validate_data_axes(sparse, spec, name)
