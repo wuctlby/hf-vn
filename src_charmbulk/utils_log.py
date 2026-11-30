@@ -72,11 +72,19 @@ def _init_logger() -> logging.Logger:
     logging_logger = logging.getLogger(__name__)
     logging_logger.propagate = False
     if not logging_logger.handlers:
-        level_name = os.environ.get('CAS_LOG_LEVEL', 'INFO').upper()
-        logging_logger.setLevel(getattr(logging, level_name, logging.INFO))
+        configured = getattr(logging, os.environ.get('CAS_LOG_LEVEL', 'INFO').upper(), logging.INFO)
+        logging_logger.setLevel(min(configured, logging.WARNING))
+
         sh = logging.StreamHandler(sys.stdout)
+        sh.setLevel(logging.DEBUG)
+        sh.addFilter(lambda record: record.levelno < logging.WARNING)
         sh.setFormatter(_Formatter(use_color=sys.stdout.isatty()))
         logging_logger.addHandler(sh)
+
+        eh = logging.StreamHandler(sys.stderr)
+        eh.setLevel(logging.WARNING)
+        eh.setFormatter(_Formatter(use_color=sys.stderr.isatty()))
+        logging_logger.addHandler(eh)
     return logging_logger
 
 

@@ -1,4 +1,6 @@
 """Shared ROOT drawing style and helpers."""
+import warnings
+
 from ROOT import gStyle, gROOT, TGaxis  # pylint: disable=import-error,no-name-in-module
 from ROOT import (  # pylint: disable=import-error,no-name-in-module
     kAzure, kBlack, kBlue, kCyan, kGray, kGreen, kMagenta,
@@ -352,7 +354,9 @@ def write_fit_plots(fitter, mass_pages, residual_pages, particle, low, high, sel
     mass_pages.savefig(figure)
     plt.close(figure)
 
-    figure, axis = fitter.plot_raw_residuals(figsize=(10, 8), style="ATLAS")
+    with warnings.catch_warnings():
+        warnings.filterwarnings('ignore', message='.*tuple.*')
+        figure, axis = fitter.plot_raw_residuals(figsize=(10, 8), style="ATLAS")
     axis.text(0.04, 0.97, title, transform=axis.transAxes, ha="left", va="top", fontsize=16)
     figure.tight_layout()
     residual_pages.savefig(figure)

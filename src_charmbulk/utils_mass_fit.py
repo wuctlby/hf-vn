@@ -4,7 +4,7 @@ from flarefly.data_handler import DataHandler
 
 import ROOT
 
-from utils_label import DECAY_CHANNELS, PARTICLE_MASSES
+from utils_label import DECAY_CHANNELS
 from utils_log import logger
 
 # Mapping from our naming to flarefly naming

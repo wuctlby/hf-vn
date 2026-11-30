@@ -3,7 +3,6 @@ import ast
 import fcntl
 import hashlib
 import json
-import os
 import shutil
 from contextlib import contextmanager
 from datetime import datetime, timezone

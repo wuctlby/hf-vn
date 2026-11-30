@@ -19,6 +19,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import replace
@@ -31,6 +32,8 @@ from utils_common import REPO, open_yaml
 from utils_log import elapsed, logger, read_tail, set_log_file, strip_ansi
 from utils_runner import CHECKPOINT, CacheStore, Fingerprinter, MARKER, save_json
 from utils_tasks import TASK_GROUPS, TASKS_BASE
+
+_ECHO_LOCK = threading.Lock()
 
 TAG_SKIP = frozenset({'tags', '_test', 'preprocess', 'projs'})
 
@@ -133,7 +136,9 @@ class TaskExecutor:
                 if '| WARNING |' in clean:
                     warns += 1
                 log_file.write(clean)
-                print(clean, end='', flush=True)
+                if ('| WARNING |' in clean or clean.lstrip().startswith('Traceback') or 'Error in <' in clean):
+                    with _ECHO_LOCK:
+                        print(clean.rstrip('\r\n'), flush=True)
         if proc.wait() != 0:
             raise subprocess.CalledProcessError(proc.returncode, cmd)
         return warns

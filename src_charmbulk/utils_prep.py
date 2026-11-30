@@ -19,7 +19,7 @@ MAX_FINAL_BINS = 16_000_000    # Per-shard non-zero bin ceiling (~1 GiB TBufferF
 # Declarative spec for non-MC sparses; MC categories follow a uniform naming rule.
 MC_SPARSES = frozenset({
     'RecoPrompt', 'RecoFD', 'RecoRefl',
-    'RecoReflPrompt', 'RecoReflFD', 'GenPrompt', 'GenFD',
+    'GenPrompt', 'GenFD',
 })
 
 
@@ -27,7 +27,8 @@ MC_SPARSES = frozenset({
 
 def _load_sparse_spec(ar_file, name, particle):
     """Return (sparse, axes, kept_axes, datatype, dest_dir, obj_name)."""
-    from utils_thn import get_sparse, get_sparse_dict
+    from utils_thn import get_sparse
+    from utils_data_model import derived_axes, get_sparse_dict
 
     if name == 'CharmBulk':
         sparse, axes = get_sparse(ar_file, name='CharmBulk', particle=particle, preprocessed=False)
@@ -45,7 +46,10 @@ def _load_sparse_spec(ar_file, name, particle):
 
     if name in MC_SPARSES:
         sparse, axes = get_sparse(ar_file, name, particle, preprocessed=False)
-        kept_axes = list(range(sparse.GetNdimensions()))
+        missing = [var for var in derived_axes[name] if var not in axes]
+        if missing:
+            raise ValueError(f'{name}: derived_axes vars {missing} not resolved from sparse axes {sorted(axes)}')
+        kept_axes = [axes[var] for var in derived_axes[name]]
         logger.debug('Loaded MC sparse %s: %d dimensions, kept_axes=%s', name, len(kept_axes), kept_axes)
         logger.debug('MC sparse axes: %s', {k: v for k, v in axes.items()})
         return sparse, axes, kept_axes, 'MC', name, f'hSparse{name}'
@@ -76,8 +80,8 @@ def process_file(config, input_cfg, filename, job_name, output_dir):
         release_thn,
         select_mc_category,
         set_range,
-        BULK_3D_AXES,
     )
+    from utils_data_model import BULK_3D_AXES
 
     ROOT.gROOT.SetBatch(True)
     ROOT.TH1.AddDirectory(False)

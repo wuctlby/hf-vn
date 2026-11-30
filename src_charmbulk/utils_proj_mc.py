@@ -42,14 +42,19 @@ def load_mc(config, process, pt_index):
                         raise OSError(f'Cannot open ROOT file: {filename}')
                     current = None
                     try:
-                        current, axes = get_sparse(ar_file, name=name, particle=particle, preprocessed=True)
+                        current, current_axes = get_sparse(ar_file, name=name, particle=particle, preprocessed=True)
                         if sparse is None:
+                            axes = current_axes
                             # Take ownership directly without Clone()
                             ROOT.SetOwnership(current, True)
                             sparse = current
                             current = None
                         else:
-                            sparse.Add(current) # in case potential error, sparse from MC is being added firstly
+                            if current_axes != axes or current.GetNdimensions() != sparse.GetNdimensions():
+                                raise ValueError(
+                                    f'{name}: incompatible axes/dims in {filename} vs accumulated sparse '
+                                    f'(ndim {current.GetNdimensions()} vs {sparse.GetNdimensions()}, axes {current_axes} vs {axes})')
+                            sparse.Add(current)
                     finally:
                         release_thn(current)
                         del current
@@ -76,21 +81,26 @@ def load_mc(config, process, pt_index):
                         raise OSError(f'Cannot open ROOT file: {filename}')
                     raw_sparse, selected = None, None
                     try:
-                        raw_sparse, axes = get_sparse(ar_file, name=name, particle=particle, preprocessed=False)
+                        raw_sparse, current_axes = get_sparse(ar_file, name=name, particle=particle, preprocessed=False)
                         with preserve_ranges(raw_sparse):
-                            select_mc_category(raw_sparse, axes, name)
-                            set_range(raw_sparse, axes, 'Pt', [low, high])
-                            apply_selections(raw_sparse, axes, entry.get('selections'), pt_index, nPtBins)
+                            select_mc_category(raw_sparse, current_axes, name)
+                            set_range(raw_sparse, current_axes, 'Pt', [low, high])
+                            apply_selections(raw_sparse, current_axes, entry.get('selections'), pt_index, nPtBins)
                             kept_axes = array('i', range(raw_sparse.GetNdimensions()))
                             selected = raw_sparse.Projection(len(kept_axes), kept_axes, 'EO')
                         release_thn(raw_sparse)
                         raw_sparse = None
 
                         if sparse is None:
+                            axes = current_axes
                             ROOT.SetOwnership(selected, True)
                             sparse = selected
                             selected = None
                         else:
+                            if current_axes != axes or selected.GetNdimensions() != sparse.GetNdimensions():
+                                raise ValueError(
+                                    f'{name}: incompatible axes/dims in {filename} vs accumulated sparse '
+                                    f'(ndim {selected.GetNdimensions()} vs {sparse.GetNdimensions()}, axes {current_axes} vs {axes})')
                             sparse.Add(selected)
                     finally:
                         release_thn(selected)
@@ -126,6 +136,8 @@ def load_weights(process):
 
 
 def project_pt(sparse, axes, name, weights):
+    if name == 'RecoRefl':
+        return sparse.Projection(axes['Pt'], 'E')  # reflection background: no pT reweighting
     active = {key: value for key, value in weights.items()
               if key == 'Pt' or name.endswith('FD')}
     if not active:

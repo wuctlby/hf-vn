@@ -1,19 +1,11 @@
 import math
-import sys
-from pathlib import Path
-SCRIPT_DIR = Path(__file__).resolve().parent
-sys.path.insert(0, str(SCRIPT_DIR.parent / "utils"))
-from data_model import get_sparse_dict
+from utils_data_model import get_sparse_dict, BULK_3D_AXES, derived_axes, resolve_axes_from_titles
 from utils_log import logger
 import ROOT
 
-# Preprocessed 3D Bulk sparses: (same-side mean pT, opposite-side mean pT, opposite-side NTracks)
-BULK_3D_AXES = {
-    'a_side': ('hBulkA', ('MeanPtA', 'MeanPtB', 'NTracksB')),
-    'b_side': ('hBulkB', ('MeanPtB', 'MeanPtA', 'NTracksA')),
-}
-
 #TODO: using META.yaml to store the axis order for each sparse type
+
+_unmatched_warned = set()
 
 def release_thn(obj):
     """Free THnSparse chunks immediately and transfer C++ ownership to Python."""
@@ -97,9 +89,13 @@ def apply_selections(sparse, axes, sels, pt_index, nPtbins):
             if variable in axes:
                 value = _extend_sel(value, nPtbins)
                 set_range(sparse, axes, variable, [0, value[pt_index]])
+            else:
+                logger.debug('%s: %s not in sparse %s axes (%s); skipping', name, variable, sparse.GetName(), sorted(axes))
         elif name == 'centrality':
             if 'Cent' in axes:
                 set_range(sparse, axes, 'Cent', value)
+            else:
+                logger.warning('centrality: Cent not in sparse %s axes (%s); skipping', sparse.GetName(), sorted(axes))
         elif name == 'axis_ranges':
             for variable, limits in value.items():
                 if variable in axes:
@@ -115,18 +111,31 @@ def apply_selections(sparse, axes, sels, pt_index, nPtbins):
             raise ValueError(f'Unknown selection: {name}')
 
 def apply_cutset(sparse, axes, cutset, pt_index):
-    if cutset:
-        for variable in ('ScoreBkg', 'ScorePrompt', 'ScoreFD'):
-            if variable in cutset and variable in axes:
-                set_range(sparse, axes, variable,
-                          [cutset[variable]['min'][pt_index], cutset[variable]['max'][pt_index]])
+    if not cutset:
+        return
+    for variable in ('ScoreBkg', 'ScoreFD'):
+        if variable in cutset:
+            if variable not in axes:
+                raise ValueError(
+                    f'{variable} requested in cutset but not in sparse {sparse.GetName()} axes ({sorted(axes)})')
+            set_range(sparse, axes, variable, [cutset[variable]['min'][pt_index], cutset[variable]['max'][pt_index]])
+    if 'ScorePrompt' in cutset:
+        if 'ScorePrompt' in axes:
+            set_range(sparse, axes, 'ScorePrompt', [cutset['ScorePrompt']['min'][pt_index], cutset['ScorePrompt']['max'][pt_index]])
+        else:
+            low = cutset['ScorePrompt']['min'][pt_index]
+            high = cutset['ScorePrompt']['max'][pt_index]
+            if low > 0 or high < 1.0:  # 非平凡区间
+                logger.warning('ScorePrompt cut requested but not in sparse %s axes (%s); skipping', sparse.GetName(), sorted(axes))
+            else:
+                logger.debug('ScorePrompt cut trivial and axis absent in sparse %s; skipping', sparse.GetName())
 
 def select_mc_category(sparse, axes, name):
     """Restrict the sparse to the requested MC category, using the given axes order.
     Args:
         sparse (ROOT.THnSparse): The input sparse.
         axes (dict): Dictionary mapping variable names to axis indices.
-        name (str): The MC category name, e.g., 'RecoPrompt', 'RecoFD', 'RecoRefl', 'RecoReflPrompt', 'RecoReflFD', 'GenPrompt', 'GenFD'.
+        name (str): The MC category name, e.g., 'RecoPrompt', 'RecoFD', 'RecoRefl', 'GenPrompt', 'GenFD'.
     Returns:
         None
     """
@@ -138,12 +147,6 @@ def select_mc_category(sparse, axes, name):
         sparse.GetAxis(axes['CandType']).SetRange(1, 2)     # select signal
     elif name == "RecoRefl":
         sparse.GetAxis(axes['CandType']).SetRange(3, 4)     # select reflection
-    elif name == "RecoReflPrompt":
-        sparse.GetAxis(axes['CandType']).SetRange(3, 4)     # select reflection
-        sparse.GetAxis(axes['Origin']).SetRange(2, 2)       # select prompt
-    elif name == "RecoReflFD":
-        sparse.GetAxis(axes['CandType']).SetRange(3, 4)     # select reflection
-        sparse.GetAxis(axes['Origin']).SetRange(3, 3)       # select FD
     elif name == "GenPrompt":
         sparse.GetAxis(axes['Origin']).SetRange(2, 2)       # select prompt
     elif name == "GenFD":
@@ -171,7 +174,7 @@ def get_sparse(source, name='CharmBulk', particle='Dzero', preprocessed=False):
         sparse, axes = get_charmbulk(source, particle, preprocessed)
     elif name == 'Bulk':
         sparse, axes = get_bulk(source, particle, preprocessed)
-    elif name in ('RecoPrompt', 'RecoFD', 'RecoRefl', 'RecoReflPrompt', 'RecoReflFD', 'GenPrompt', 'GenFD'):
+    elif name in ('RecoPrompt', 'RecoFD', 'RecoRefl', 'GenPrompt', 'GenFD'):
         sparse, axes = get_mc_sparse(source, name, particle, preprocessed)
     else:
         raise ValueError(f'Unsupported sparse name: {name}')
@@ -221,23 +224,28 @@ def get_mc_sparse(source, name, particle='Dzero', preprocessed=False):
     """Return MC sparse and axes dictionary"""
     if particle not in ('Dzero', 'D0'):
         raise ValueError(f'Configure the path for this {particle} species before using it')
+    if name not in derived_axes:
+        raise ValueError(f'Unknown MC sparse: {name}')
     if preprocessed:
         sparse = source.Get(f'{name}/hSparse{name}')
-    elif name in ('RecoPrompt', 'RecoFD', 'RecoRefl', 'RecoReflPrompt', 'RecoReflFD'):
+    elif name in ('RecoPrompt', 'RecoFD', 'RecoRefl'):
         sparse = source.Get('hf-task-d0/hBdtScoreVsMassVsPtVsPtBVsYVsOriginVsD0Type')
     elif name in ('GenPrompt', 'GenFD'):
         sparse = source.Get('hf-task-d0/hSparseAcc')
-    else:
-        raise ValueError(f'Unknown MC sparse: {name}')
 
     if not sparse:
         raise KeyError(f'{name} missing from {source.GetName()} (preprocessed={preprocessed})')
-    axes = get_sparse_dict(name, particle)
-    if axes.get('Occ') == sparse.GetNdimensions(): # flook MC does not have the trailing Occ axis
-        axes.pop('Occ')
-    if name.startswith('Reco'): #TODO: check for the bdt score axes considering the recent changes, to be removed after the next release
-        prompt_title = sparse.GetAxis(axes['ScorePrompt']).GetTitle().lower()
-        feeddown_title = sparse.GetAxis(axes['ScoreFD']).GetTitle().lower()
-        # if 'non-prompt' in prompt_title or 'non-prompt' not in feeddown_title:
-        #     raise ValueError(f'{name} score axis titles disagree with get_sparse_dict, check the tiles in {sparse.GetName()}')
+
+    if preprocessed and sparse.GetNdimensions() != len(derived_axes[name]):
+        raise ValueError(
+            f'{name} preprocessed sparse has {sparse.GetNdimensions()} axes, '
+            f'expected {len(derived_axes[name])} from derived_axes {derived_axes[name]}')
+
+    titles = [sparse.GetAxis(i).GetTitle() for i in range(sparse.GetNdimensions())]
+    axes, unmatched = resolve_axes_from_titles(titles)
+    for index, title in unmatched:
+        key = (sparse.GetName(), index, title)
+        if key not in _unmatched_warned:
+            _unmatched_warned.add(key)
+            logger.warning('Unrecognized axis title %r at index %d in %s', title, index, sparse.GetName())
     return sparse, axes
