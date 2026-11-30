@@ -32,16 +32,22 @@ def _load_sparse_spec(ar_file, name, particle):
     if name == 'CharmBulk':
         sparse, axes = get_sparse(ar_file, name='CharmBulk', particle=particle, preprocessed=False)
         kept_axes = [axes[var] for var in get_sparse_dict('hCharmBulk', particle)]
+        logger.debug('Loaded DATA sparse %s: %d dimensions, kept_axes=%s', name, len(kept_axes), kept_axes)
+        logger.debug('DATA sparse axes: %s', {k: v for k, v in axes.items()})
         return sparse, axes, kept_axes, 'DATA', 'CharmBulk', 'hCharmBulk'
 
     if name == 'Bulk':
         sparse, axes = get_sparse(ar_file, name='Bulk', particle=particle, preprocessed=False)
         kept_axes = list(range(sparse.GetNdimensions()))
+        logger.debug('Loaded DATA sparse %s: %d dimensions, kept_axes=%s', name, len(kept_axes), kept_axes)
+        logger.debug('DATA sparse axes: %s', {k: v for k, v in axes.items()})
         return sparse, axes, kept_axes, 'DATA', 'Bulk', 'hBulk'
 
     if name in MC_SPARSES:
         sparse, axes = get_sparse(ar_file, name, particle, preprocessed=False)
         kept_axes = list(range(sparse.GetNdimensions()))
+        logger.debug('Loaded MC sparse %s: %d dimensions, kept_axes=%s', name, len(kept_axes), kept_axes)
+        logger.debug('MC sparse axes: %s', {k: v for k, v in axes.items()})
         return sparse, axes, kept_axes, 'MC', name, f'hSparse{name}'
 
     raise ValueError(f'Unknown preprocess sparse: {name}')

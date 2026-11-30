@@ -1,31 +1,31 @@
 outdir: /home/wuct/ALICE/reps/hf-vn-dev/dev-v0pT/validation/flook_25
 suffix: test
 Dmeson: Dzero
-ptbins: [0, 1, 2, 3, 4, 5, 6, 8, 12]
+ptbins: [0, 1, 1.5, 2, 2.5, 3, 3.5, 4, 5, 6, 8, 12]
 groups: charmbulk
 
 # true false
 operations:
   preprocess: true
-  make_yaml: true
-  proj_data: true
-  proj_mc: true
-  efficiencies: true
-  mass_fit: true
-  cut_variation: true
-  proj_bulk: true
-  mean_pt: true
-  pt_fraction: true
-  compute_v0pt: true
+  make_yaml: false
+  proj_data: false
+  proj_mc: false
+  proj_bulk: false
+  efficiencies: false
+  mass_fit: false
+  cut_variation: false
+  mean_pt: false
+  pt_fraction: false
+  compute_v0pt: false
 preprocess:
   outdir: /home/wuct/ALICE/reps/hf-vn-dev/dev-v0pT/validation/flook_25
   inputs:
-    - files: [/home/wuct/MetaData/DATA/PbPb/2025]
-      sparses: [CharmBulk, Bulk]
-      selections:
-        - bkg_cuts: [0.05]
-        - centrality: [30, 40]
-    - files: [/home/wuct/MetaData/DATA/PbPb/AnalysisResults_25_MC_f10.root]
+  #   - files: [/home/wuct/MetaData/DATA/PbPb/2025]
+  #     sparses: [CharmBulk, Bulk]
+  #     selections:
+  #       - bkg_cuts: [0.05]
+  #       - centrality: [30, 40]
+    - files: [/home/wuct/MetaData/MC/PbPb/v0pT/26h11/eff/AnalysisResults.root]
       sparses: [RecoPrompt, RecoFD, RecoRefl, GenPrompt, GenFD]
       selections:
         - bkg_cuts: [0.05]
@@ -57,11 +57,11 @@ projections:
 
 cut_variation:
   corr_bdt_cut:
-    bkg_max: [0.004, 0.004, 0.005, 0.005, 0.006, 0.008, 0.01, 0.01]
+    bkg_max: [0.004, 0.004, 0.004, 0.004, 0.005, 0.005, 0.005, 0.006, 0.008, 0.01, 0.01]
     sig:
-        min: [0.22, 0.22,  0.16,  0.16,  0.15,  0.08,  0.10, 0.10]
-        max: [0.96, 0.96,  0.96,  0.96,  0.96,  0.96,  0.96, 0.96]
-        step: [0.02, 0.02,  0.02,  0.02,  0.02,  0.04,  0.04, 0.04]
+        min: [0.22, 0.22, 0.22,  0.22,  0.16,  0.16,  0.16,  0.15,  0.08,  0.10, 0.10]
+        max: [0.96, 0.96, 0.96,  0.96,  0.96,  0.96,  0.96,  0.96,  0.96,  0.96, 0.96]
+        step: [0.02, 0.02, 0.02,  0.02,  0.02,  0.02,  0.02,  0.02,  0.04,  0.04, 0.04]
 minimisation:
   skip_cuts: []
   apply_suggested_skips: true

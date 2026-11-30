@@ -133,6 +133,7 @@ class TaskExecutor:
                 if '| WARNING |' in clean:
                     warns += 1
                 log_file.write(clean)
+                print(clean, end='', flush=True)
         if proc.wait() != 0:
             raise subprocess.CalledProcessError(proc.returncode, cmd)
         return warns

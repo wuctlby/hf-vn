@@ -1,10 +1,16 @@
-## Performance Benchmarking (`tools/bench_perf.py`)
+# CharmBulk Performance & Calibration Tools (`tools/`)
 
-Non-invasive profiler for `runner.py` and standalone scripts (monitors full process-tree RSS, swap I/O, CPU cores, and stage/resume timings without modifying `src_charmbulk/`). Run from a standard terminal with the environment activated:
+Non-invasive utilities for `runner.py` and `preprocess.py` (zero edits to `src_charmbulk/`, preserving CAS `code_hash`). Run from a standard terminal with the environment activated:
 
 ```bash
 conda activate alice
 ```
+
+---
+
+## 1. Pipeline Performance Profiler (`tools/bench_perf.py`)
+
+Monitors full process-tree RSS, swap I/O, CPU cores, and stage/resume timings via `/proc`, saving JSON + CSV reports for A/B comparison.
 
 ### Common Usage
 
@@ -50,3 +56,31 @@ conda activate alice
 | `--out-dir` | `perf_reports` | Output directory for JSON/CSV reports |
 | `--compare A B` | — | Compare two saved JSON benchmark reports (warns if resumed stages exist) |
 | `--cmd ...` | — | Profile an arbitrary command (place at the end) |
+
+---
+
+## 2. Preprocess Hardware Calibrator (`tools/bench_preprocess.py`)
+
+Benchmarks synthetic 6D/9D `THnSparseF` workloads (plus an optional single real-file probe) under host and `cgroup v2` memory limits to recommend `preprocess.py` / `utils_prep.py` pool settings (`-w`, `HEAVY_MAX_WORKERS`, `HEAVY_TASKS_PER_CHILD`, `LIGHT_TASKS_PER_CHILD`, `MAX_MERGE_WORKERS`).
+
+### Common Usage
+
+1. **Synthetic benchmark on any new host (no real data needed)**
+   ```bash
+   python3 tools/bench_preprocess.py
+   ```
+
+2. **Calibrate against the largest real input file from your YAML config**
+   ```bash
+   python3 tools/bench_preprocess.py --config configs/charmbulk/flook.yml
+   ```
+
+### CLI Options
+
+| Option | Default | Description |
+| :--- | :--- | :--- |
+| `--config` | — | Optional YAML config to measure exact peak RSS on the largest real ROOT file |
+| `--light-files` | `64` | Number of synthetic 6D MC-like files |
+| `--heavy-files` | `12` | Number of synthetic 9D DATA-like files |
+| `--heavy-entries` | `400000` | Entries per synthetic heavy file |
+| `--est-heavy-mb` | `450.0` | Assumed max real DATA file size in MiB (only used without `--config`) |
