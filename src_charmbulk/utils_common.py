@@ -21,10 +21,29 @@ def check_edges(edges):
 
 def mean_pt_bins(config):
     """Mean-pT bin edges from the charm-bulk data projection."""
-    projections = config['projections']
-    if 'proj_data_charmbulk' in projections:
-        return check_edges(projections['proj_data_charmbulk']['selections']['meanPtBins'])
-    raise ValueError('A proj_data_charmbulk process with meanPtBins is required')
+    mpb_cfg = config.get('projections', {}).get('proj_data_bulk', {}).get('meanPtBins', {})
+
+    if mpb_cfg is None:
+        raise ValueError('Missing meanPtBins configuration in projections.proj_data_bulk')
+    if isinstance(mpb_cfg, dict):
+        mpb_cfg['quantile_levels'] = mpb_cfg.get('quantile_levels', [0.0015, 0.9985])
+        mpb_cfg['source'] = mpb_cfg.get('source', 'sym')
+        mpb_cfg['nbins'] = mpb_cfg.get('nbins', 8)
+    elif isinstance(mpb_cfg, int):
+        mpb_cfg = {'nbins': mpb_cfg, 'quantile_levels': [0.0015, 0.9985], 'source': 'sym'}
+    else:
+        raise ValueError(f'Invalid meanPtBins configuration: {mpb_cfg}')
+
+    run = run_directory(config)
+    edges = run / 'mean_pt_bins' / 'edges.yml'
+    with open(edges, 'r') as f:
+        edges = yaml.safe_load(f)
+    if edges['quantile_levels'] != mpb_cfg['quantile_levels']:
+        raise ValueError(f'Quantile levels mismatch: {edges["quantile_levels"]} vs {mpb_cfg["quantile_levels"]}')
+    if edges['nbins'] != mpb_cfg['nbins']:
+        raise ValueError(f'Number of bins mismatch: {edges["nbins"]} vs {mpb_cfg["nbins"]}')
+
+    return check_edges(edges['sources'][mpb_cfg['source']]['edges'])
 
 def open_root(path, mode='READ'): # what's the benifit of this function?  it just wraps TFile.Open and raises OSError on failure
     """Open a ROOT file and raise OSError on failure."""

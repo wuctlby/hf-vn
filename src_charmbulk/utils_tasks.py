@@ -18,23 +18,25 @@ from typing import Callable
 from utils_common import SRC_CHARMBULK
 
 # config dot-path read by every charm-bulk task that resolves the mean-pT layout
-MEAN_PT_BINS = 'projections.proj_data_charmbulk.selections.meanPtBins'
+MEAN_PT_BINS = 'projections.proj_data_bulk.meanPtBins'
+
 
 def _prefit_needed(config):
     """pre_fit produces the sigma reference; only needed when sigma comes from a file."""
     return config.get('fitConfig', {}).get('SigmaSource', 'config') == 'file'
 
+
 @dataclass
 class Task:
-    name: str              # unique id of the task
-    script: str            # script file under SRC_CHARMBULK
-    operation: str         # operation name in config, used to gate the task
-    args: tuple = ()       # static CLI flags
-    deps: tuple = ()       # upstream task names
-    inputs: tuple = ()     # input paths relative to run root, {cutset} placeholder
-    outputs: tuple = ()    # output paths relative to run root
-    config_keys: tuple = ()# config keys hashed for this task
-    expand: str = None     # None=once | 'cutset'=loop over cutsets internally
+    name: str                   # unique id of the task
+    script: str                 # script file under SRC_CHARMBULK
+    operation: str              # operation name in config, used to gate the task
+    args: tuple = ()            # static CLI flags
+    deps: tuple = ()            # upstream task names
+    inputs: tuple = ()          # input paths relative to run root, {cutset} placeholder
+    outputs: tuple = ()         # output paths relative to run root
+    config_keys: tuple = ()     # config keys hashed for this task
+    expand: str = None          # None=once | 'cutset'=loop over cutsets | 'inner'=pass -w
     condition: Callable = None  # config -> bool; None = always run
 
     @property
@@ -47,7 +49,9 @@ TASKS_BASE = [
     Task('preprocess', 'preprocess.py',
          operation='preprocess',
          outputs=('preprocess/',),
-         config_keys=('preprocess', 'Dmeson', 'ptbins')),
+         config_keys=('preprocess', 'Dmeson', 'ptbins'),
+         expand='inner'),
+
     Task('make_yaml', 'make_yaml.py',
          operation='make_yaml',
          outputs=('cutsets/',),
@@ -88,8 +92,9 @@ TASKS_CHI2 = [
          args=('--prefit-sigma', '--model', 'regular'),
          deps=('proj_data',),
          inputs=('projs/proj_data/proj_00.root',),
-         outputs=('sigma',),
+         outputs=('sigma/',),
          config_keys=('fitConfig', 'ptbins', 'Dmeson'),
+         expand='inner',
          condition=_prefit_needed),
 
     Task('mass_fit', 'mass_fit.py',
@@ -112,13 +117,21 @@ TASKS_CHI2 = [
 
 # ── charm-bulk (side x mean-pT split + v0pT observables) ─────────────────────────
 TASKS_CHARMBULK = [
+    Task('make_mean_pt_bins', 'make_mean_pt_bins.py',
+         operation='make_mean_pt_bins',
+         deps=('preprocess',),
+         inputs=('preprocess/bulk/DATA',),
+         outputs=('mean_pt_bins/',),
+         config_keys=('projections.proj_data_bulk',),
+         expand='inner'),
+
     Task('proj_data_charmbulk', 'proj_thn.py',
          operation='proj_data',
          args=('--process', 'proj_data_charmbulk'),
-         deps=('preprocess', 'make_yaml'),
+         deps=('preprocess', 'make_yaml', 'make_mean_pt_bins'),
          inputs=('cutsets/cutset_{cutset}.yml',),
          outputs=('projs/proj_data/',),
-         config_keys=('projections.proj_data_charmbulk', 'ptbins', 'Dmeson', 'preprocess'),
+         config_keys=('projections.proj_data_charmbulk', MEAN_PT_BINS, 'ptbins', 'Dmeson', 'preprocess'),
          expand='cutset'),
 
     Task('proj_mc_charmbulk', 'proj_thn.py',
@@ -130,10 +143,17 @@ TASKS_CHARMBULK = [
          config_keys=('projections.proj_mc_charmbulk', 'ptbins', 'Dmeson', 'preprocess'),
          expand='cutset'),
 
+    Task('proj_bulk', 'proj_thn.py',
+         operation='proj_bulk',
+         args=('--process', 'proj_data_bulk'),
+         deps=('preprocess', 'make_mean_pt_bins'),
+         outputs=('projs/proj_bulk/',),
+         config_keys=('projections.proj_data_bulk',)),
+
     Task('efficiencies', 'efficiencies.py',
          operation='efficiencies',
          args=('--model', 'charm_bulk'),
-         deps=('proj_mc_charmbulk',),
+         deps=('proj_mc_charmbulk', 'make_mean_pt_bins'),
          inputs=('projs/proj_mc/proj_{cutset}.root',),
          outputs=('effs/',),
          config_keys=('ptbins', 'projections.proj_mc_charmbulk', MEAN_PT_BINS),
@@ -142,16 +162,17 @@ TASKS_CHARMBULK = [
     Task('pre_fit', 'mass_fit.py',
          operation='mass_fit',
          args=('--prefit-sigma', '--model', 'charm_bulk'),
-         deps=('proj_data_charmbulk', 'proj_mc_charmbulk'),
+         deps=('proj_data_charmbulk', 'proj_mc_charmbulk', 'make_mean_pt_bins'),
          inputs=('projs/proj_data/proj_00.root', 'projs/proj_mc/proj_00.root'),
          outputs=('sigma/',),
          config_keys=('fitConfig', 'ptbins', 'Dmeson', MEAN_PT_BINS),
+         expand='inner',
          condition=_prefit_needed),
 
     Task('mass_fit', 'mass_fit.py',
          operation='mass_fit',
          args=('--model', 'charm_bulk'),
-         deps=('proj_data_charmbulk', 'proj_mc_charmbulk', 'pre_fit'),
+         deps=('proj_data_charmbulk', 'proj_mc_charmbulk', 'pre_fit', 'make_mean_pt_bins'),
          inputs=('projs/proj_data/proj_{cutset}.root', 'projs/proj_mc/proj_{cutset}.root', 'sigma/'),
          outputs=('raw_yields/',),
          config_keys=('fitConfig', 'ptbins', 'Dmeson', MEAN_PT_BINS),
@@ -160,21 +181,14 @@ TASKS_CHARMBULK = [
     Task('cut_variation', 'cut_variation.py',
          operation='cut_variation',
          args=('--model', 'charm_bulk'),
-         deps=('mass_fit', 'efficiencies', 'make_yaml'),
+         deps=('mass_fit', 'efficiencies', 'make_yaml', 'make_mean_pt_bins'),
          inputs=('raw_yields/', 'effs/'),
          outputs=('cutVar/',),
          config_keys=('cut_variation', 'minimisation', 'ptbins', 'Dmeson', MEAN_PT_BINS)),
 
-    Task('proj_bulk', 'proj_thn.py',
-         operation='proj_bulk',
-         args=('--process', 'proj_data_bulk'),
-         deps=('preprocess',),
-         outputs=('projs/proj_bulk/',),
-         config_keys=('projections.proj_data_bulk', MEAN_PT_BINS)),
-
     Task('mean_pt', 'mean_pt.py',
          operation='mean_pt',
-         deps=('proj_bulk',),
+         deps=('proj_bulk', 'make_mean_pt_bins'),
          inputs=('projs/proj_bulk/proj_bulk.root',),
          outputs=('v0pT/mean_pT/',),
          config_keys=(MEAN_PT_BINS,)),
@@ -182,14 +196,14 @@ TASKS_CHARMBULK = [
     Task('pt_fraction', 'pt_fraction.py',
          operation='pt_fraction',
          args=('--model', 'charm_bulk'),
-         deps=('cut_variation',),
+         deps=('cut_variation', 'make_mean_pt_bins'),
          inputs=('cutVar/',),
          outputs=('v0pT/fraction/',),
          config_keys=('pt_fraction', 'ptbins', 'Dmeson', MEAN_PT_BINS)),
 
     Task('compute_v0pt', 'compute_v0pt.py',
          operation='compute_v0pt',
-         deps=('mean_pt', 'pt_fraction', 'proj_bulk'),
+         deps=('mean_pt', 'pt_fraction', 'proj_bulk', 'make_mean_pt_bins'),
          inputs=('v0pT/mean_pT/', 'v0pT/fraction/', 'projs/proj_bulk/proj_bulk.root'),
          outputs=('v0pT/results/',),
          config_keys=('ptbins', 'pt_fraction.method', MEAN_PT_BINS)),

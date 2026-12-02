@@ -112,7 +112,8 @@ def proj_data_charmbulk(config, process, cutset, output):
     """Project candidate mass, pT and opposite-side mean pT for each side/range."""
     n_pt_bins = len(config['ptbins']) - 1
     sels = pack_selections(process.get('selections'))
-    side_ranges, mean_edges = sels['y_ranges'], sels['meanPtBins']
+    side_ranges = sels['y_ranges']
+    mean_edges = mean_pt_bins(config)
     if len(side_ranges) != 2:
         raise ValueError('Charm-bulk data requires two y_ranges')
 
@@ -191,10 +192,7 @@ def proj_data_bulk(config, process):
     """Bulk is an event-level process: run once, outside the candidate pT/cutset loops."""
     ROOT.TH1.AddDirectory(False)
     sels = pack_selections(process.get('selections'))
-    candidate_edges = mean_pt_bins(config)
-    mean_edges = sels.get('meanPtBins', candidate_edges)
-    if mean_edges != candidate_edges:
-        raise ValueError('Bulk and candidate mean-pT interval edges must match')
+    mean_edges = mean_pt_bins(config)
 
     range_axes = process.get('range_axes', ['MeanPtA', 'MeanPtB'])
     mean_axes = process.get('mean_axes', ['MeanPtB', 'MeanPtA'])

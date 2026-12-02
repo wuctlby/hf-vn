@@ -2,7 +2,7 @@
 import argparse
 from pathlib import Path
 import shutil
-from utils_common import bin_label, open_yaml, run_directory
+from utils_common import bin_label, mean_pt_bins, open_yaml, run_directory
 from utils_label import SIDES
 from utils_eff import compute_eff
 from utils_log import elapsed, logger
@@ -42,9 +42,7 @@ def compute_efficiency(config_path, inputFile, model="regular"):
     # charm bulk model
     elif model == "charm_bulk":
         ptBins = config["ptbins"]
-        meanPtBins = config.get("projections", {}).get("proj_data_charmbulk", {}).get("selections", {}).get("meanPtBins")
-        if meanPtBins is None:
-            raise ValueError("meanPtBins must be defined in the config for charm_bulk model")
+        meanPtBins = mean_pt_bins(config)
 
         # compute efficiencies for each side and save to effs/<side>/eff_XX.root
         for side in SIDES:

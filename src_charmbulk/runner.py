@@ -115,7 +115,7 @@ class TaskExecutor:
                     cmd += [str(sandbox / task.inputs[0])]
 
                 # parallelize task internally for preprocess.py and pre_fit (which are not parallelized outside)
-                if (task.script == 'preprocess.py' or task.name == 'pre_fit') and self.workers > 1:
+                if task.expand == 'inner' and self.workers > 1:
                     cmd += ['-w', str(self.workers)]
                 cmd += list(task.args)
                 try:

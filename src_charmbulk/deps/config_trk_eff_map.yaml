@@ -1,0 +1,5 @@
+input: [
+  "/home/wuct/MetaData/MC/PbPb/v0pT/25k4b/eff_map/544013/0001/AnalysisResults.root"
+]
+
+outdir: "/home/wuct/MetaData/MC/PbPb/v0pT/25k4b"

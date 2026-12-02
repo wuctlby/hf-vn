@@ -13,7 +13,7 @@ import sys
 from alive_progress import alive_bar
 import ROOT
 
-from utils_common import (bin_label, cutset_paths, get_object, open_yaml, run_directory)
+from utils_common import (bin_label, cutset_paths, get_object, mean_pt_bins, open_yaml, run_directory)
 from utils_label import SIDES
 from utils_log import elapsed, logger
 from utils_cutvar import minimise_chi2
@@ -37,7 +37,7 @@ def cut_variation(config, model='charm_bulk'):
                          cutsets, run / 'cutVar')
         logger.info('Finished cut variation (regular) in %s', elapsed())
     elif model == 'charm_bulk':
-        edges = config.get("projections", {}).get("proj_data_charmbulk", {}).get("selections", {}).get("meanPtBins")
+        edges = mean_pt_bins(config)
         total = len(SIDES) * (len(edges) - 1)
         done = 0
         with alive_bar(total, title='cut_variation', receipt=False,

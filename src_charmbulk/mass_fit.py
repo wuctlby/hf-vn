@@ -55,7 +55,7 @@ import matplotlib
 matplotlib.use('Agg')
 from matplotlib.backends.backend_pdf import PdfPages
 
-from utils_common import bin_label, run_directory, open_yaml
+from utils_common import bin_label, mean_pt_bins, run_directory, open_yaml
 from utils_label import PARTICLE_MASSES, charm_bulk_label, SIDES
 from utils_log import elapsed, logger
 from utils_mass_fit import fitter_core_histo
@@ -462,7 +462,7 @@ def fitter_master(config, projection, *, model='regular', prefit_sigma=False, wo
         return outputs
 
     elif model == 'charm_bulk':
-        mean_edges = config['projections']['proj_data_charmbulk']['selections']['meanPtBins']
+        mean_edges = mean_pt_bins(config)
         refl_enabled = settings.get('reflection', {}).get('enabled', False)
         mc_projection = projection.parents[1] / 'proj_mc' / projection.name if refl_enabled else None
         refl_model = settings.get('reflection', {}).get('model', 'doublegaus') if refl_enabled else None

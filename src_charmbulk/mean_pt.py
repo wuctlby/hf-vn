@@ -4,7 +4,7 @@ import argparse
 import numpy as np
 import ROOT
 
-from utils_common import bin_label, histogram, open_yaml, run_directory, write_object
+from utils_common import bin_label, histogram, mean_pt_bins, open_yaml, run_directory, write_object
 from utils_label import SIDES
 from utils_pt_fraction import read_corrected_yields
 from utils_log import elapsed, logger
@@ -34,9 +34,7 @@ def _bulk_mean_pt(config):
     run = run_directory(config)
     directory = run / 'v0pT' / 'mean_pT'
     directory.mkdir(parents=True, exist_ok=True)
-    edges = config['projections']['proj_data_charmbulk']['selections']['meanPtBins']
-    if len(edges) < 2 or any(high <= low for low, high in zip(edges[:-1], edges[1:])):
-        raise ValueError(f'Invalid meanPtBins: {edges}')
+    edges = mean_pt_bins(config)
     with ROOT.TFile.Open(str(run / 'projs' / 'proj_bulk' / 'proj_bulk.root')) as source, \
             ROOT.TFile.Open(str(directory / 'mean_pT.root'), 'RECREATE') as output:
         for side in SIDES:
@@ -90,7 +88,7 @@ def _d_mean_pt(config, method):
     directory = run / 'v0pT' / 'mean_pT'
     directory.mkdir(parents=True, exist_ok=True)
     ptBins = config['ptbins']
-    edges = config['projections']['proj_data_charmbulk']['selections']['meanPtBins']
+    edges = mean_pt_bins(config)
     pt_centers = np.array([(low + high) / 2 for low, high in zip(ptBins[:-1], ptBins[1:])])
     with ROOT.TFile.Open(str(directory / 'mean_pT_Hc.root'), 'RECREATE') as output:
         for side in SIDES:

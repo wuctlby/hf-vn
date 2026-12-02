@@ -25,7 +25,7 @@ import argparse
 import numpy as np
 import ROOT
 
-from utils_common import (bin_label, histogram, open_yaml, run_directory,
+from utils_common import (bin_label, histogram, mean_pt_bins, open_yaml, run_directory,
                           write_covariance, write_object)
 from utils_label import PARTICLE_MASSES, SIDES
 from utils_pt_fraction import draw_fraction_canvas, read_corrected_yields
@@ -212,7 +212,7 @@ def pt_fraction(config, model='charm_bulk'):
         if model == 'regular':
             run_fraction(output, '', run / 'cutVar' / 'cutVar.root', ptBins, method, Dmeson, 'regular')
         elif model == 'charm_bulk':
-            mean_edges = config['projections']['proj_data_charmbulk']['selections']['meanPtBins']
+            mean_edges = mean_pt_bins(config)
             for side in SIDES:
                 for low, high in zip(mean_edges[:-1], mean_edges[1:]):
                     label = bin_label(low, high, 100)

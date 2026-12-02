@@ -115,6 +115,7 @@ def apply_selections(sparse, axes, sels, pt_index, nPtbins):
                         variable, sparse.GetName(), sorted(axes),
                     )
         elif name in ('y_ranges', 'meanPtBins', 'centrality_bins', 'Resolution', 'inv_mass_bins'):
+            # 'meanPtBins' kept for legacy compatibility; canonical location is proj_data_bulk.meanPtBins
             continue  # these are used by the corresponding projection process
         else:
             raise ValueError(f'Unknown selection: {name}')
@@ -225,6 +226,29 @@ def _resolve_mc_axes(sparse, spec, name):
         if key not in _unmatched_warned:
             _unmatched_warned.add(key)
             logger.warning('Unrecognized axis title %r at index %d in %s', title, index, sparse.GetName())
+
+    if spec.pinned_axes:
+        pinned_overrides = []
+        ndim = sparse.GetNdimensions()
+        for variable in spec.pinned_axes:
+            pinned_idx = spec.raw_axes.index(variable)
+            if pinned_idx >= ndim:
+                raise ValueError(
+                    f'{name}: pinned axis {variable!r} index {pinned_idx} out of range for '
+                    f'{sparse.GetName()} ({ndim} dims)')
+            prev = resolved.get(variable)
+            if prev != pinned_idx:
+                pinned_overrides.append(f'{variable}:title={prev}->pinned={pinned_idx}')
+            for other, idx in list(resolved.items()):
+                if idx == pinned_idx and other != variable and other not in spec.pinned_axes:
+                    del resolved[other]
+            resolved[variable] = pinned_idx
+        if pinned_overrides:
+            key = (name, 'pinned', tuple(pinned_overrides))
+            if key not in _layout_warned:
+                _layout_warned.add(key)
+                logger.warning('%s: pinned raw_axes override mismatched titles (%s)',
+                               name, ', '.join(pinned_overrides))
 
     missing = sorted(required - set(resolved))
     if missing:
