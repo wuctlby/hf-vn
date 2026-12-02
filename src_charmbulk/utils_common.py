@@ -26,14 +26,14 @@ def mean_pt_bins(config):
         return check_edges(projections['proj_data_charmbulk']['selections']['meanPtBins'])
     raise ValueError('A proj_data_charmbulk process with meanPtBins is required')
 
-def open_root(path, mode='READ'):
+def open_root(path, mode='READ'): # what's the benifit of this function?  it just wraps TFile.Open and raises OSError on failure
     """Open a ROOT file and raise OSError on failure."""
     source = TFile.Open(str(path), mode)
     if not source or source.IsZombie():
         raise OSError(f'Cannot open ROOT file: {path}')
     return source
 
-def get_object(source, path):
+def get_object(source, path): # what's the benefit of this function?  it just wraps TFile.Get and raises KeyError on failure. And if the object is not found, it returns TObject instead of None
     """Return the object at ``path`` from a ROOT file, raising KeyError if absent."""
     value = source.Get(path)
     if not value:

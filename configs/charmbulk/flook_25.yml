@@ -20,11 +20,11 @@ operations:
 preprocess:
   outdir: /home/wuct/ALICE/reps/hf-vn-dev/dev-v0pT/validation/flook_25
   inputs:
-  #   - files: [/home/wuct/MetaData/DATA/PbPb/2025]
-  #     sparses: [CharmBulk, Bulk]
-  #     selections:
-  #       - bkg_cuts: [0.05]
-  #       - centrality: [30, 40]
+    - files: [/home/wuct/MetaData/DATA/PbPb/2025]
+      sparses: [CharmBulk, Bulk]
+      selections:
+        - bkg_cuts: [0.05]
+        - centrality: [30, 40]
     - files: [/home/wuct/MetaData/MC/PbPb/v0pT/26h11/eff/AnalysisResults.root]
       sparses: [RecoPrompt, RecoFD, RecoRefl, GenPrompt, GenFD]
       selections:
