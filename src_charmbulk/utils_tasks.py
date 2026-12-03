@@ -38,19 +38,22 @@ class Task:
     config_keys: tuple = ()     # config keys hashed for this task
     expand: str = None          # None=once | 'cutset'=loop over cutsets | 'inner'=pass -w
     condition: Callable = None  # config -> bool; None = always run
+    cached: bool = True         # False = run directly without CAS sandbox/cache
+    prep: str = None            # preprocessed target subdir ('bulk'/'data'/'mc'/...), if consumed
 
     @property
     def script_path(self):
         return SRC_CHARMBULK / self.script
 
 
-# ── base: preprocess + make cutset yaml files (always in the graph) ──────────────
+# ── base: preprocess (non-CAS) + make cutset yaml files (always in the graph) ────
 TASKS_BASE = [
     Task('preprocess', 'preprocess.py',
          operation='preprocess',
-         outputs=('preprocess/',),
+         outputs=(),
          config_keys=('preprocess', 'Dmeson', 'ptbins'),
-         expand='inner'),
+         expand='inner',
+         cached=False),
 
     Task('make_yaml', 'make_yaml.py',
          operation='make_yaml',
@@ -63,20 +66,22 @@ TASKS_CHI2 = [
     Task('proj_data', 'proj_thn.py',
          operation='proj_data',
          args=('--process', 'proj_data'),
-         deps=('preprocess', 'make_yaml'),
+         deps=('make_yaml',),
          inputs=('cutsets/cutset_{cutset}.yml',),
          outputs=('projs/proj_data/',),
-         config_keys=('projections.proj_data', 'ptbins', 'Dmeson', 'preprocess'),
-         expand='cutset'),
+         config_keys=('projections.proj_data', 'ptbins', 'Dmeson'),
+         expand='cutset',
+         prep='data'),
 
     Task('proj_mc', 'proj_thn.py',
          operation='proj_mc',
          args=('--process', 'proj_mc'),
-         deps=('preprocess', 'make_yaml'),
+         deps=('make_yaml',),
          inputs=('cutsets/cutset_{cutset}.yml',),
          outputs=('projs/proj_mc/',),
-         config_keys=('projections.proj_mc', 'ptbins', 'Dmeson', 'preprocess'),
-         expand='cutset'),
+         config_keys=('projections.proj_mc', 'ptbins', 'Dmeson'),
+         expand='cutset',
+         prep='mc'),
 
     Task('efficiencies', 'efficiencies.py',
          operation='efficiencies',
@@ -119,36 +124,38 @@ TASKS_CHI2 = [
 TASKS_CHARMBULK = [
     Task('make_mean_pt_bins', 'make_mean_pt_bins.py',
          operation='make_mean_pt_bins',
-         deps=('preprocess',),
-         inputs=('preprocess/bulk/DATA',),
          outputs=('mean_pt_bins/',),
          config_keys=('projections.proj_data_bulk',),
-         expand='inner'),
+         expand='inner',
+         prep='bulk'),
 
     Task('proj_data_charmbulk', 'proj_thn.py',
          operation='proj_data',
          args=('--process', 'proj_data_charmbulk'),
-         deps=('preprocess', 'make_yaml', 'make_mean_pt_bins'),
+         deps=('make_yaml', 'make_mean_pt_bins'),
          inputs=('cutsets/cutset_{cutset}.yml',),
          outputs=('projs/proj_data/',),
-         config_keys=('projections.proj_data_charmbulk', MEAN_PT_BINS, 'ptbins', 'Dmeson', 'preprocess'),
-         expand='cutset'),
+         config_keys=('projections.proj_data_charmbulk', MEAN_PT_BINS, 'ptbins', 'Dmeson'),
+         expand='cutset',
+         prep='data'),
 
     Task('proj_mc_charmbulk', 'proj_thn.py',
          operation='proj_mc',
          args=('--process', 'proj_mc_charmbulk'),
-         deps=('preprocess', 'make_yaml'),
+         deps=('make_yaml',),
          inputs=('cutsets/cutset_{cutset}.yml',),
          outputs=('projs/proj_mc/',),
-         config_keys=('projections.proj_mc_charmbulk', 'ptbins', 'Dmeson', 'preprocess'),
-         expand='cutset'),
+         config_keys=('projections.proj_mc_charmbulk', 'ptbins', 'Dmeson'),
+         expand='cutset',
+         prep='mc'),
 
     Task('proj_bulk', 'proj_thn.py',
          operation='proj_bulk',
          args=('--process', 'proj_data_bulk'),
-         deps=('preprocess', 'make_mean_pt_bins'),
+         deps=('make_mean_pt_bins',),
          outputs=('projs/proj_bulk/',),
-         config_keys=('projections.proj_data_bulk',)),
+         config_keys=('projections.proj_data_bulk',),
+         prep='bulk'),
 
     Task('efficiencies', 'efficiencies.py',
          operation='efficiencies',

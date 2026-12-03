@@ -9,9 +9,11 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 import ROOT
+import yaml
 
 from compute_v0pt import bin_sigma, v0_and_covariance
 from mean_pt import event_mean_pt
+from utils_common import mean_pt_bins, parser_mean_pt_bins
 from utils_data_model import (
     SparseSpec,
     diff_axes,
@@ -274,16 +276,23 @@ class CharmBulkTests(unittest.TestCase):
         self.assertIs(first, sparse)
         self.assertIs(second, sparse)
         self.assertEqual(axes, axes_again)
-        self.assertEqual(axes['ScoreFD'], 1)
-        self.assertEqual(axes['ScorePrompt'], 2)
+        # 2023 11-axis D0 MC has swapped titles for axes 1 & 2, so ScorePrompt/ScoreFD
+        # stay pinned to raw_axes (1, 2) while Cent/NPvContr still auto-resolve from titles.
+        self.assertEqual(axes['ScorePrompt'], 1)
+        self.assertEqual(axes['ScoreFD'], 2)
+        self.assertEqual(axes['NPvContr'], 9)
         self.assertEqual(axes['Cent'], 10)
         layout_warnings = [call for call in mock_logger.warning.call_args_list
                            if call.args and 'raw axis layout differs' in call.args[0]]
+        pinned_warnings = [call for call in mock_logger.warning.call_args_list
+                           if call.args and 'pinned raw_axes override' in call.args[0]]
         self.assertEqual(len(layout_warnings), 1)
+        self.assertEqual(len(pinned_warnings), 1)
         report = layout_warnings[0].args[2]
         self.assertIn('missing:Occ', report)
         self.assertIn('missing:InteractionRate', report)
-        self.assertIn('shifted:ScorePrompt:1->2', report)
+        self.assertIn('ScorePrompt:title=2->pinned=1', pinned_warnings[0].args[2])
+        self.assertIn('ScoreFD:title=1->pinned=2', pinned_warnings[0].args[2])
 
     def test_mc_raw_required_axis_missing_raises(self):
         without_centrality = [title for title in D0_RECO_11_TITLES if title != 'Centrality']
@@ -402,13 +411,14 @@ class CharmBulkTests(unittest.TestCase):
             'a_side': {'MeanPtA': 0, 'MeanPtB': 1, 'NTracksB': 2},
             'b_side': {'MeanPtB': 0, 'MeanPtA': 1, 'NTracksA': 2},
         }
-        config = {'projections': {'proj_data_charmbulk': {'selections': {'meanPtBins': [0, .5, 1]}}},
+        config = {'projections': {'proj_data_bulk': {'preprocessed': True, 'meanPtBins': 2}},
                   'ptbins': [0., 1.]}
-        process = {'selections': {'meanPtBins': [0, .5, 1]}}
+        process = {}
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)
             with patch('utils_proj_data.load_sparse', return_value=[(bulk, bulk_axes)]), \
-                 patch('utils_proj_data.run_directory', return_value=base):
+                 patch('utils_proj_data.run_directory', return_value=base), \
+                 patch('utils_proj_data.mean_pt_bins', return_value=[0, .5, 1]):
                 proj_data_bulk(config, process)
             with ROOT.TFile(str(base / 'projs' / 'proj_bulk' / 'proj_bulk.root'), 'READ') as output:
                 a = output.Get('a_side/pt_0_50/hMeanPtVsNTrk')
@@ -502,7 +512,6 @@ class CharmBulkTests(unittest.TestCase):
     def test_load_mc_preprocessed_incompatible_file_raises(self):
         from utils_proj_mc import load_mc
 
-        config = {'ptbins': [0., 1., 2.], 'Dmeson': 'Dzero'}
         process = {'sparses': ['RecoPrompt'], 'preprocessed': True}
         axes6 = {'ScoreBkg': 0, 'ScoreFD': 1, 'Mass': 2, 'Pt': 3, 'Y': 4, 'Cent': 5}
         axes7 = {'ScoreBkg': 0, 'ScoreFD': 1, 'Mass': 2, 'Pt': 3, 'Y': 4, 'PtBMoth': 5, 'Cent': 6}
@@ -510,13 +519,13 @@ class CharmBulkTests(unittest.TestCase):
         sparse7 = ROOT.THnSparseD('s7', '', 7, array('i', [2] * 7), array('d', [0] * 7), array('d', [1] * 7))
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)
-            mc_dir = base / 'preprocess' / 'pt_0_10' / 'MC'
+            config = {'ptbins': [0., 1., 2.], 'Dmeson': 'Dzero', 'outdir': str(base)}
+            mc_dir = base / 'preprocess' / 'mc' / 'pt_0_10'
             mc_dir.mkdir(parents=True)
             files = [mc_dir / 'AnalysisResults_pt_0_10_1.root', mc_dir / 'AnalysisResults_pt_0_10_2.root']
             for filename in files:
                 write_empty_root(filename)
-            with patch('utils_proj_mc.run_directory', return_value=base), \
-                 patch('utils_proj_mc.get_sparse', side_effect=[(sparse6, axes6), (sparse7, axes7)]):
+            with patch('utils_proj_mc.get_sparse', side_effect=[(sparse6, axes6), (sparse7, axes7)]):
                 with self.assertRaises(ValueError):
                     list(load_mc(config, process, 0))
 
@@ -607,6 +616,724 @@ class CharmBulkTests(unittest.TestCase):
         self.assertFalse(any('| ERROR |' in line or '| CRITICAL |' in line for line in printed))
         self.assertEqual(sum('| WARNING |' in line for line in printed), 2)
 
+    def test_parser_and_resolve_mean_pt_bins(self):
+        self.assertEqual(
+            parser_mean_pt_bins({'projections': {'proj_data_bulk': {'preprocessed': True, 'meanPtBins': 5}}}),
+            {'nbins': 5, 'quantile_levels': [0.0015, 0.9985], 'source': 'sym'},
+        )
+        self.assertEqual(
+            parser_mean_pt_bins({
+                'projections': {'proj_data_bulk': {'preprocessed': True, 'meanPtBins': {
+                    'nbins': 4, 'quantile_levels': [0.0, 1.0], 'source': 'a_side',
+                }}}
+            }),
+            {'nbins': 4, 'quantile_levels': [0.0, 1.0], 'source': 'a_side'},
+        )
+        self.assertEqual(
+            parser_mean_pt_bins({'projections': {'proj_data_bulk': {'preprocessed': True, 'meanPtBins': {}}}}),
+            {'nbins': 8, 'quantile_levels': [0.0015, 0.9985], 'source': 'sym'},
+        )
 
+        invalid_configs = [
+            {'projections': {'proj_data_bulk': {'preprocessed': False, 'meanPtBins': 5}}},
+            {'projections': {'proj_data_bulk': {
+                'preprocessed': True, 'selections': {'centrality': [30, 40]}, 'meanPtBins': 5,
+            }}},
+            {'projections': {'proj_data_bulk': {'preprocessed': True}}},
+            {'projections': {'proj_data_bulk': {'preprocessed': True, 'meanPtBins': [0.0, 0.5, 1.0]}}},
+            {'projections': {'proj_data_bulk': {'preprocessed': True, 'meanPtBins': True}}},
+            {'projections': {'proj_data_bulk': {'preprocessed': True, 'meanPtBins': 5.0}}},
+            {'projections': {'proj_data_bulk': {'preprocessed': True, 'meanPtBins': {
+                'nbins': 5, 'quantile_levels': [0.5, 0.5],
+            }}}},
+            {'projections': {'proj_data_bulk': {'preprocessed': True, 'meanPtBins': {
+                'nbins': 5, 'quantile_levels': [-0.1, 1.0],
+            }}}},
+            {'projections': {'proj_data_bulk': {'preprocessed': True, 'meanPtBins': {
+                'nbins': 5, 'source': 'c_side',
+            }}}},
+        ]
+        for bad in invalid_configs:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                parser_mean_pt_bins(bad)
+
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            cfg = {'projections': {'proj_data_bulk': {'preprocessed': True, 'meanPtBins': 5}}}
+            with patch('utils_common.run_directory', return_value=base):
+                with self.assertRaises(FileNotFoundError):
+                    mean_pt_bins(cfg)
+                edges_file = base / 'mean_pt_bins' / 'edges.yml'
+                edges_file.parent.mkdir(parents=True)
+                # Mismatched nbins must raise
+                edges_file.write_text(yaml.safe_dump({
+                    'nbins': 4,
+                    'quantile_levels': [0.0015, 0.9985],
+                    'sources': {'sym': {'edges': [0.0, 0.25, 0.5, 0.75, 1.0]}},
+                }), encoding='utf-8')
+                with self.assertRaises(ValueError):
+                    mean_pt_bins(cfg)
+                # Mismatched quantile_levels must raise
+                edges_file.write_text(yaml.safe_dump({
+                    'nbins': 5,
+                    'quantile_levels': [0.0, 1.0],
+                    'sources': {'sym': {'edges': [0.0, 0.2, 0.4, 0.6, 0.8, 1.0]}},
+                }), encoding='utf-8')
+                with self.assertRaises(ValueError):
+                    mean_pt_bins(cfg)
+                # Matching metadata resolves each source cleanly
+                edges_file.write_text(yaml.safe_dump({
+                    'nbins': 5,
+                    'quantile_levels': [0.0015, 0.9985],
+                    'sources': {
+                        'sym': {'edges': [0.0, 0.2, 0.4, 0.6, 0.8, 1.0]},
+                        'a_side': {'edges': [0.0, 0.19, 0.39, 0.59, 0.79, 1.0]},
+                        'b_side': {'edges': [0.0, 0.21, 0.41, 0.61, 0.81, 1.0]},
+                    },
+                }), encoding='utf-8')
+                self.assertEqual(mean_pt_bins(cfg), [0.0, 0.2, 0.4, 0.6, 0.8, 1.0])
+                cfg_a = {'projections': {'proj_data_bulk': {
+                    'preprocessed': True, 'meanPtBins': {'nbins': 5, 'source': 'a_side'},
+                }}}
+                self.assertEqual(mean_pt_bins(cfg_a), [0.0, 0.19, 0.39, 0.59, 0.79, 1.0])
+
+    def test_make_mean_pt_bins_all_sources_and_consistency(self):
+        from make_mean_pt_bins import make_mean_pt_bins
+
+        with tempfile.TemporaryDirectory() as directory:
+            run_dir = Path(directory)
+            bulk_dir = run_dir / 'preprocess' / 'bulk'
+            bulk_dir.mkdir(parents=True)
+            for shard, shift in enumerate((0.0, 0.01)):
+                h = ROOT.TH2D('hMeanPtAxB', '', 200, 0.0, 1.0, 200, 0.0, 1.0)
+                for i in range(20, 180):
+                    x = (i + 0.5) / 200.0
+                    weight = float(100 - abs(i - 100))
+                    h.Fill(x, min(0.995, x + shift), weight)
+                with ROOT.TFile.Open(str(bulk_dir / f'AnalysisResults_bulk_{shard}.root'), 'RECREATE') as out:
+                    out.mkdir('Bulk')
+                    out.cd('Bulk')
+                    h.Write('hMeanPtAxB')
+
+            cfg = {
+                'outdir': str(run_dir),
+                'projections': {'proj_data_bulk': {
+                    'preprocessed': True,
+                    'meanPtBins': {'nbins': 5, 'quantile_levels': [0.0, 1.0], 'source': 'sym'},
+                }},
+            }
+            with patch('make_mean_pt_bins.run_directory', return_value=run_dir):
+                out_edges = make_mean_pt_bins(cfg, workers=1)
+
+            self.assertEqual(out_edges, run_dir / 'mean_pt_bins' / 'edges.yml')
+            data = yaml.safe_load(out_edges.read_text(encoding='utf-8'))
+            self.assertEqual(data['nbins'], 5)
+            self.assertEqual(data['quantile_levels'], [0.0, 1.0])
+            self.assertEqual(set(data['sources']), {'sym', 'a_side', 'b_side'})
+
+            with ROOT.TFile.Open(str(run_dir / 'mean_pt_bins' / 'cdf.root'), 'READ') as cdf_file:
+                tot_a = int(round(cdf_file.Get('hMeanPtA').Integral(1, 200)))
+                tot_b = int(round(cdf_file.Get('hMeanPtB').Integral(1, 200)))
+            self.assertEqual(sum(b['a']['events'] for b in data['sources']['sym']['bins']), tot_a)
+            self.assertEqual(sum(b['b']['events'] for b in data['sources']['sym']['bins']), tot_b)
+            self.assertEqual(sum(b['a']['events'] for b in data['sources']['a_side']['bins']), tot_a)
+            self.assertEqual(sum(b['b']['events'] for b in data['sources']['b_side']['bins']), tot_b)
+
+            with patch('utils_common.run_directory', return_value=run_dir):
+                for src in ('sym', 'a_side', 'b_side'):
+                    cfg['projections']['proj_data_bulk']['meanPtBins']['source'] = src
+                    edges = mean_pt_bins(cfg)
+                    self.assertEqual(len(edges), 6)
+                    self.assertEqual(edges, data['sources'][src]['edges'])
+
+    def test_build_workflow_mean_pt_bins_and_expand(self):
+        import runner
+
+        cfg = {
+            'groups': 'charmbulk',
+            'operations': {'make_mean_pt_bins': True},
+            'fitConfig': {'SigmaSource': 'file'},
+            'projections': {'proj_data_bulk': {'preprocessed': True, 'meanPtBins': 5}},
+        }
+        wf = runner.build_workflow(cfg)
+        by_name = {t.name: t for t in wf}
+        self.assertIn('make_mean_pt_bins', by_name)
+        self.assertEqual(by_name['make_mean_pt_bins'].deps, ())
+        self.assertEqual(by_name['make_mean_pt_bins'].inputs, ())
+        self.assertEqual(by_name['make_mean_pt_bins'].expand, 'inner')
+        self.assertEqual(by_name['preprocess'].expand, 'inner')
+        self.assertFalse(by_name['preprocess'].cached)
+        self.assertEqual(by_name['preprocess'].outputs, ())
+        self.assertEqual(by_name['pre_fit'].expand, 'inner')
+        self.assertNotIn('make_mean_pt_bins', by_name['proj_mc_charmbulk'].deps)
+        for task in wf:
+            self.assertNotIn('preprocess', task.deps)
+            if task.name != 'preprocess':
+                self.assertNotIn('preprocess', task.config_keys)
+        for consumer in ('proj_data_charmbulk', 'proj_bulk', 'efficiencies', 'pre_fit',
+                         'mass_fit', 'cut_variation', 'mean_pt', 'pt_fraction', 'compute_v0pt'):
+            self.assertIn('make_mean_pt_bins', by_name[consumer].deps)
+
+        wf_chi2 = runner.build_workflow({'groups': 'chi2', 'operations': {}})
+        self.assertNotIn('make_mean_pt_bins', [t.name for t in wf_chi2])
+        for task in wf_chi2:
+            self.assertNotIn('preprocess', task.deps)
+            if task.name != 'preprocess':
+                self.assertNotIn('preprocess', task.config_keys)
+
+    def test_preprocess_dir_resolution(self):
+        from utils_common import preprocess_dir
+
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            custom = base / 'shared_prep'
+            self.assertEqual(
+                preprocess_dir({'outdir': str(base / 'run_a'), 'preprocess': {'outdir': str(custom)}}),
+                (custom / 'preprocess').resolve(),
+            )
+            self.assertEqual(
+                preprocess_dir({'outdir': str(base / 'run_a')}),
+                (base / 'run_a' / 'preprocess').resolve(),
+            )
+            with self.assertRaises(ValueError):
+                preprocess_dir({})
+
+    def test_preprocessed_files_pt_merge_subdivide_and_cut_warnings(self):
+        from utils_common import preprocessed_files, save_yaml
+
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            prep = base / 'preprocess'
+            cfg = {'outdir': str(base), 'ptbins': [1.0, 2.5]}
+
+            # Populate bulk and data ([1, 1.5], [1.5, 2], [2, 2.5]) plus .partial and jobs/ noise
+            for rel, fname in (
+                ('bulk', 'AnalysisResults_bulk.root'),
+                ('bulk/jobs', 'AnalysisResults_0_0.root'),
+                ('data/pt_10_15', 'AnalysisResults_pt_10_15.root'),
+                ('data/pt_10_15', 'AnalysisResults_pt_10_15.partial.root'),
+                ('data/pt_10_15/jobs', 'AnalysisResults_0_0.root'),
+                ('data/pt_15_20', 'AnalysisResults_pt_15_20.root'),
+                ('data/pt_20_25', 'AnalysisResults_pt_20_25.root'),
+            ):
+                d = prep / rel
+                d.mkdir(parents=True, exist_ok=True)
+                (d / fname).write_bytes(b'ok')
+
+            save_yaml(prep / 'data' / 'meta.yaml', {
+                'Pt': [1.0, 1.5, 2.0, 2.5],
+                'ScoreBkg': [0.01, 0.02, 0.05],
+                'ScoreFD': [0.8, 0.9, 0.9],
+                'Cent': [30.0, 40.0],
+            })
+
+            # Unsplit bulk lookup ignores jobs/
+            bulk_files = preprocessed_files(cfg, 'bulk')
+            self.assertEqual([Path(p).name for p in bulk_files], ['AnalysisResults_bulk.root'])
+
+            # Exact single bin, 3-bin merge, and subdivision inside one bin
+            exact = preprocessed_files(cfg, 'data', pt_range=(1.0, 1.5))
+            self.assertEqual([Path(p).name for p in exact], ['AnalysisResults_pt_10_15.root'])
+
+            merged = preprocessed_files(cfg, 'data', pt_range=(1.0, 2.5))
+            self.assertEqual(
+                [Path(p).name for p in merged],
+                ['AnalysisResults_pt_10_15.root', 'AnalysisResults_pt_15_20.root', 'AnalysisResults_pt_20_25.root'],
+            )
+
+            subdivided = preprocessed_files(cfg, 'data', pt_range=(1.0, 1.25))
+            self.assertEqual([Path(p).name for p in subdivided], ['AnalysisResults_pt_10_15.root'])
+
+            # Uncovered pT range raises FileNotFoundError
+            with self.assertRaises(FileNotFoundError):
+                preprocessed_files(cfg, 'data', pt_range=(0.5, 1.5))
+            with self.assertRaises(FileNotFoundError):
+                preprocessed_files(cfg, 'data', pt_range=(2.0, 3.0))
+
+            # Cut check: tighter-or-equal cut stays silent; looser than min(covered bins) warns
+            with patch('utils_common.logger') as mock_logger:
+                preprocessed_files(cfg, 'data', pt_range=(1.0, 2.5), cuts={'ScoreBkg': 0.01, 'ScoreFD': 0.8})
+                mock_logger.warning.assert_not_called()
+
+            with patch('utils_common.logger') as mock_logger:
+                preprocessed_files(cfg, 'data', pt_range=(1.0, 2.5), cuts={'ScoreBkg': 0.02, 'ScoreFD': 0.85})
+                self.assertEqual(mock_logger.warning.call_count, 2)
+
+    def test_preprocess_per_target_meta_and_cross_check(self):
+        import preprocess as prep_mod
+        from utils_common import open_yaml, save_yaml
+        from utils_prep import _record_selections
+
+        # _record_selections uses canonical axis names, flattens axis_ranges, and skips ==1.0 score cuts
+        data_axes = {'Mass': 0, 'Cent': 1, 'Pt': 2, 'ScoreBkg': 3, 'ScoreFD': 4, 'NTracksA': 5}
+        bulk_axes = {'Cent': 0, 'MeanPtA': 1, 'NTracksA': 2}
+        sels = [
+            {'bkg_cuts': [0.01, 0.05]},
+            {'prompt_cuts': [1.0, 1.0]},
+            {'fd_cuts': [1.0]},
+            {'centrality': [30, 40]},
+            {'axis_ranges': {'NTracksA': [1, 2000], 'NonExistent': [0, 5]}},
+        ]
+        self.assertEqual(
+            _record_selections(data_axes, sels, pt_bins=[1, 2, 3, 4]),
+            {'Pt': [1.0, 2.0, 3.0, 4.0], 'ScoreBkg': [0.01, 0.05, 0.05], 'Cent': [30.0, 40.0],
+             'NTracksA': [1.0, 2000.0]},
+        )
+        self.assertEqual(
+            _record_selections(bulk_axes, sels),
+            {'Cent': [30.0, 40.0], 'NTracksA': [1.0, 2000.0]},
+        )
+        mc_axes = {'Cent': 0, 'Pt': 1, 'ScoreBkg': 2, 'ScorePrompt': 3, 'ScoreFD': 4}
+        self.assertIn(
+            'ScorePrompt',
+            _record_selections(mc_axes, [{'prompt_cuts': [0.5, 1.0]}], pt_bins=[1, 2, 3]),
+        )
+
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            raw_dir = base / 'raw'
+            raw_dir.mkdir()
+            raw_data = raw_dir / 'AnalysisResults_data_0.root'
+            raw_mc = raw_dir / 'AnalysisResults_mc_0.root'
+            raw_data.write_bytes(b'data')
+            raw_mc.write_bytes(b'mc')
+
+            def fake_extract(job):
+                cfg, input_cfg, _filename, job_name, out_dir = job
+                produced, meta = {}, {}
+                for name in input_cfg['sparses']:
+                    if name == 'Bulk':
+                        p = out_dir / 'bulk' / 'jobs' / f'{job_name}.root'
+                        p.parent.mkdir(parents=True, exist_ok=True)
+                        p.write_bytes(b'bulk')
+                        produced[p] = 10
+                        meta['bulk'] = _record_selections(bulk_axes, input_cfg.get('selections'))
+                    elif name == 'CharmBulk':
+                        p = out_dir / 'data' / 'pt_10_20' / 'jobs' / f'{job_name}.root'
+                        p.parent.mkdir(parents=True, exist_ok=True)
+                        p.write_bytes(b'data')
+                        produced[p] = 10
+                        meta['data'] = _record_selections(data_axes, input_cfg.get('selections'), cfg['ptbins'])
+                    else:
+                        p = out_dir / 'mc' / 'pt_10_20' / 'jobs' / f'{job_name}.root'
+                        p.parent.mkdir(parents=True, exist_ok=True)
+                        p.write_bytes(b'mc')
+                        produced[p] = 10
+                        meta['mc'] = _record_selections(mc_axes, input_cfg.get('selections'), cfg['ptbins'])
+                return produced, meta
+
+            def fake_merge(groups, merge_workers=1):
+                for grp_dir in groups:
+                    folder = grp_dir.name
+                    (grp_dir / f'AnalysisResults_{folder}.root').write_bytes(b'merged')
+
+            class FakePool:
+                def __init__(self, *a, **k):
+                    pass
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *a):
+                    return False
+
+                def imap_unordered(self, fn, jobs, chunksize=1):
+                    for job in jobs:
+                        yield fake_extract(job)
+
+            class FakeCtx:
+                def Pool(self, *a, **k):
+                    return FakePool(*a, **k)
+
+            # 1. Run data + bulk + mc with differing ScoreBkg (allowed) and matching shared keys -> matched
+            cfg_match = base / 'cfg_match.yaml'
+            cfg_match.write_text(yaml.safe_dump({
+                'outdir': str(base),
+                'Dmeson': 'Dzero',
+                'ptbins': [1.0, 2.0],
+                'preprocess': {
+                    'outdir': str(base),
+                    'inputs': [
+                        {
+                            'files': [str(raw_data)],
+                            'sparses': ['CharmBulk', 'Bulk'],
+                            'selections': [
+                                {'bkg_cuts': [0.01]},
+                                {'centrality': [30, 40]},
+                                {'axis_ranges': {'NTracksA': [1, 2000]}},
+                            ],
+                        },
+                        {
+                            'files': [str(raw_mc)],
+                            'sparses': ['RecoPrompt'],
+                            'selections': [
+                                {'bkg_cuts': [0.05]},
+                                {'prompt_cuts': [1.0]},
+                                {'centrality': [30, 40]},
+                            ],
+                        },
+                    ],
+                },
+            }), encoding='utf-8')
+
+            with patch('preprocess.mp.get_context', return_value=FakeCtx()), \
+                 patch('preprocess.merge_groups', side_effect=fake_merge):
+                prep_mod.preprocess(str(cfg_match), workers=1)
+
+            prep = base / 'preprocess'
+            self.assertFalse((prep / '.tmp').exists())
+            self.assertEqual(
+                open_yaml(prep / 'bulk' / 'meta.yaml'),
+                {'Cent': [30.0, 40.0], 'NTracksA': [1.0, 2000.0]},
+            )
+            self.assertEqual(
+                open_yaml(prep / 'data' / 'meta.yaml'),
+                {'Pt': [1.0, 2.0], 'ScoreBkg': [0.01], 'Cent': [30.0, 40.0], 'NTracksA': [1.0, 2000.0]},
+            )
+            self.assertEqual(
+                open_yaml(prep / 'mc' / 'meta.yaml'),
+                {'Pt': [1.0, 2.0], 'ScoreBkg': [0.05], 'Cent': [30.0, 40.0]},
+            )
+            self.assertEqual(open_yaml(prep / '_meta_preprocess.yaml'), {'status': 'matched'})
+            for target, expected_raw in (('bulk', raw_data), ('data', raw_data), ('mc', raw_mc)):
+                self.assertEqual((prep / target / 'inputs.txt').read_text(encoding='utf-8').strip(), str(expected_raw))
+                self.assertTrue((prep / target / 'config.yaml').is_file())
+                self.assertFalse((prep / target / '_bins.yaml').exists())
+
+            # 2. Add a 4th target with mismatched Cent/NTracksA/ScoreFD and rerun MC only -> unmatched + data inputs intact
+            save_yaml(prep / 'extra' / 'meta.yaml', {
+                'Cent': [0.0, 10.0],
+                'NTracksA': [5.0, 2000.0],
+                'ScoreFD': [0.5],
+            })
+            cfg_mc_fd = base / 'cfg_mc_fd.yaml'
+            cfg_mc_fd.write_text(yaml.safe_dump({
+                'outdir': str(base),
+                'Dmeson': 'Dzero',
+                'ptbins': [1.0, 2.0],
+                'preprocess': {
+                    'outdir': str(base),
+                    'inputs': [{
+                        'files': [str(raw_mc)],
+                        'sparses': ['RecoPrompt'],
+                        'selections': [{'fd_cuts': [0.8]}, {'centrality': [30, 40]}],
+                    }],
+                },
+            }), encoding='utf-8')
+            with patch('preprocess.mp.get_context', return_value=FakeCtx()), \
+                 patch('preprocess.merge_groups', side_effect=fake_merge), \
+                 patch('preprocess.logger') as mock_logger:
+                prep_mod.preprocess(str(cfg_mc_fd), workers=1)
+                self.assertEqual(mock_logger.warning.call_count, 3)
+
+            summary = open_yaml(prep / '_meta_preprocess.yaml')
+            self.assertEqual(summary['status'], 'unmatched')
+            self.assertIn('Cent', summary)
+            self.assertIn('NTracksA', summary)
+            self.assertIn('ScoreFD', summary)
+            self.assertNotIn('ScoreBkg', summary)
+            # Single-target MC rerun preserved DATA/Bulk inputs.txt
+            self.assertEqual((prep / 'data' / 'inputs.txt').read_text(encoding='utf-8').strip(), str(raw_data))
+
+    def test_preprocess_temp_promote_failure_and_merge_only(self):
+        import preprocess as prep_mod
+        from utils_common import open_yaml
+        from utils_prep import _record_selections
+
+        data_axes = {'Mass': 0, 'Cent': 1, 'Pt': 2, 'ScoreBkg': 3}
+        bulk_axes = {'Cent': 0, 'MeanPtA': 1}
+        mc_axes = {'Cent': 0, 'Pt': 1, 'ScoreBkg': 2}
+
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            raw_dir = base / 'raw'
+            raw_dir.mkdir()
+            raw_data = raw_dir / 'AnalysisResults_data_0.root'
+            raw_mc = raw_dir / 'AnalysisResults_mc_0.root'
+            raw_data.write_bytes(b'data')
+            raw_mc.write_bytes(b'mc')
+
+            def make_cfg(path, cent):
+                path.write_text(yaml.safe_dump({
+                    'outdir': str(base),
+                    'Dmeson': 'Dzero',
+                    'ptbins': [1.0, 2.0],
+                    'preprocess': {
+                        'outdir': str(base),
+                        'inputs': [
+                            {'files': [str(raw_data)], 'sparses': ['CharmBulk', 'Bulk'],
+                             'selections': [{'centrality': cent}]},
+                            {'files': [str(raw_mc)], 'sparses': ['RecoPrompt'],
+                             'selections': [{'centrality': cent}]},
+                        ],
+                    },
+                }), encoding='utf-8')
+
+            def fake_extract(job):
+                cfg, input_cfg, _filename, job_name, out_dir = job
+                produced, meta = {}, {}
+                for name in input_cfg['sparses']:
+                    if name == 'Bulk':
+                        p = out_dir / 'bulk' / 'jobs' / f'{job_name}.root'
+                        p.parent.mkdir(parents=True, exist_ok=True)
+                        p.write_bytes(b'bulk')
+                        produced[p] = 5
+                        meta['bulk'] = _record_selections(bulk_axes, input_cfg.get('selections'))
+                    elif name == 'CharmBulk':
+                        p = out_dir / 'data' / 'pt_10_20' / 'jobs' / f'{job_name}.root'
+                        p.parent.mkdir(parents=True, exist_ok=True)
+                        p.write_bytes(b'data')
+                        produced[p] = 10
+                        meta['data'] = _record_selections(data_axes, input_cfg.get('selections'), cfg['ptbins'])
+                    else:
+                        p = out_dir / 'mc' / 'pt_10_20' / 'jobs' / f'{job_name}.root'
+                        p.parent.mkdir(parents=True, exist_ok=True)
+                        p.write_bytes(b'mc')
+                        produced[p] = 8
+                        meta['mc'] = _record_selections(mc_axes, input_cfg.get('selections'), cfg['ptbins'])
+                return produced, meta
+
+            class FakePool:
+                def __init__(self, *a, **k):
+                    pass
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *a):
+                    return False
+
+                def imap_unordered(self, fn, jobs, chunksize=1):
+                    for job in jobs:
+                        yield fake_extract(job)
+
+            class FakeCtx:
+                def Pool(self, *a, **k):
+                    return FakePool(*a, **k)
+
+            merged_targets = []
+            fail_targets = set()
+
+            def fake_merge(groups, merge_workers=1):
+                for grp_dir in groups:
+                    target = grp_dir.name if grp_dir.name == 'bulk' else grp_dir.parent.name
+                    merged_targets.append(target)
+                    if target in fail_targets:
+                        raise RuntimeError(f'boom on {target}')
+                    (grp_dir / f'AnalysisResults_{grp_dir.name}.root').write_bytes(b'merged')
+
+            cfg_v1 = base / 'cfg_v1.yaml'
+            cfg_v2 = base / 'cfg_v2.yaml'
+            make_cfg(cfg_v1, [30, 40])
+            make_cfg(cfg_v2, [0, 10])
+            prep = base / 'preprocess'
+
+            # 1. Clean baseline v1
+            with patch('preprocess.mp.get_context', return_value=FakeCtx()), \
+                 patch('preprocess.merge_groups', side_effect=fake_merge):
+                prep_mod.preprocess(str(cfg_v1), workers=1)
+            self.assertEqual(open_yaml(prep / 'data' / 'meta.yaml')['Cent'], [30.0, 40.0])
+
+            # 2. v2 with keep_jobs=True where data merge fails: bulk & mc promote, data stays old v1, .tmp/data preserved
+            merged_targets.clear()
+            fail_targets.add('data')
+            with patch('preprocess.mp.get_context', return_value=FakeCtx()), \
+                 patch('preprocess.merge_groups', side_effect=fake_merge):
+                with self.assertRaises(RuntimeError):
+                    prep_mod.preprocess(str(cfg_v2), workers=1, keep_jobs=True)
+
+            self.assertEqual(open_yaml(prep / 'bulk' / 'meta.yaml')['Cent'], [0.0, 10.0])
+            self.assertEqual(open_yaml(prep / 'mc' / 'meta.yaml')['Cent'], [0.0, 10.0])
+            self.assertEqual(open_yaml(prep / 'data' / 'meta.yaml')['Cent'], [30.0, 40.0])  # untouched!
+            self.assertTrue((prep / '.tmp' / 'data' / '_bins.yaml').is_file())
+            self.assertTrue((prep / 'mc' / '_bins.yaml').is_file())  # kept under --keep-jobs
+            self.assertEqual(open_yaml(prep / '_meta_preprocess.yaml')['status'], 'unmatched')
+
+            # 3. --merge-only Priority 1: resumes ONLY .tmp/data (never re-merges promoted mc/bulk even with kept jobs!)
+            merged_targets.clear()
+            fail_targets.clear()
+            with patch('preprocess.merge_groups', side_effect=fake_merge):
+                prep_mod.preprocess(str(cfg_v2), workers=1, keep_jobs=True, merge_only=True)
+            self.assertEqual(merged_targets, ['data'])
+            self.assertFalse((prep / '.tmp').exists())
+            self.assertEqual(open_yaml(prep / 'data' / 'meta.yaml')['Cent'], [0.0, 10.0])
+            self.assertEqual(open_yaml(prep / '_meta_preprocess.yaml'), {'status': 'matched'})
+
+            # 4. --merge-only Priority 2: .tmp is empty, re-merges kept jobs/ in promoted dirs and cleans up
+            merged_targets.clear()
+            with patch('preprocess.merge_groups', side_effect=fake_merge):
+                prep_mod.preprocess(str(cfg_v2), workers=1, keep_jobs=False, merge_only=True)
+            self.assertEqual(set(merged_targets), {'bulk', 'data', 'mc'})
+            for target in ('bulk', 'data', 'mc'):
+                self.assertFalse((prep / target / '_bins.yaml').exists())
+                self.assertEqual(list((prep / target).rglob('jobs')), [])
+
+            # 5. --merge-only with neither .tmp nor kept jobs raises FileNotFoundError
+            with self.assertRaises(FileNotFoundError):
+                prep_mod.preprocess(str(cfg_v2), workers=1, merge_only=True)
+
+            # 6. Incomplete extract in .tmp (missing _bins.yaml) raises RuntimeError
+            incomplete = prep / '.tmp' / 'data' / 'pt_10_20' / 'jobs'
+            incomplete.mkdir(parents=True)
+            (incomplete / 'AnalysisResults_0_0.root').write_bytes(b'partial')
+            with self.assertRaises(RuntimeError):
+                prep_mod.preprocess(str(cfg_v2), workers=1, merge_only=True)
+
+    def test_fingerprinter_stream_isolation_and_partial_filter(self):
+        import os
+        import runner
+        from utils_common import save_yaml
+        from utils_runner import Fingerprinter
+
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            prep = base / 'preprocess'
+            main_dir = base / 'cutvar_test'
+            (main_dir / 'cutsets').mkdir(parents=True)
+            (main_dir / 'cutsets' / 'cutset_00.yml').write_text('x: 1\n', encoding='utf-8')
+            (main_dir / 'mean_pt_bins').mkdir(parents=True)
+            (main_dir / 'mean_pt_bins' / 'edges.yml').write_text('nbins: 2\n', encoding='utf-8')
+
+            bulk_f = prep / 'bulk' / 'AnalysisResults_bulk.root'
+            data_f = prep / 'data' / 'pt_10_20' / 'AnalysisResults_pt_10_20.root'
+            mc_f = prep / 'mc' / 'pt_10_20' / 'AnalysisResults_pt_10_20.root'
+            partial_f = prep / 'data' / 'pt_10_20' / 'AnalysisResults_pt_10_20.partial.root'
+            for f in (bulk_f, data_f, mc_f, partial_f):
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_bytes(b'v1')
+            save_yaml(prep / 'data' / 'meta.yaml', {'Pt': [1.0, 2.0]})
+            save_yaml(prep / 'mc' / 'meta.yaml', {'Pt': [1.0, 2.0]})
+            save_yaml(prep / 'bulk' / 'meta.yaml', {})
+
+            cfg = {
+                'outdir': str(base),
+                'groups': 'charmbulk',
+                'Dmeson': 'Dzero',
+                'ptbins': [1.0, 2.0],
+                'operations': {},
+                'projections': {
+                    'proj_data_bulk': {'preprocessed': True, 'meanPtBins': 2},
+                    'proj_data_charmbulk': {'preprocessed': True},
+                    'proj_mc_charmbulk': {'preprocessed': True},
+                },
+            }
+            wf = runner.build_workflow(cfg)
+            by_name = {t.name: t for t in wf}
+            fp = Fingerprinter(base / '.cache')
+
+            def hashes():
+                return {
+                    name: fp.compute(by_name[name], cfg, by_name, main_dir)[0]
+                    for name in ('make_mean_pt_bins', 'proj_bulk', 'proj_data_charmbulk', 'proj_mc_charmbulk')
+                }
+
+            h0 = hashes()
+
+            # .partial.root must be ignored
+            partial_f.write_bytes(b'v2_partial_ignored')
+            self.assertEqual(hashes(), h0)
+
+            # Mutating MC only changes proj_mc_charmbulk
+            mc_f.write_bytes(b'v2_mc_changed')
+            os.utime(mc_f, ns=(mc_f.stat().st_atime_ns, mc_f.stat().st_mtime_ns + 1_000_000))
+            h_mc = hashes()
+            self.assertNotEqual(h_mc['proj_mc_charmbulk'], h0['proj_mc_charmbulk'])
+            self.assertEqual(h_mc['proj_data_charmbulk'], h0['proj_data_charmbulk'])
+            self.assertEqual(h_mc['make_mean_pt_bins'], h0['make_mean_pt_bins'])
+            self.assertEqual(h_mc['proj_bulk'], h0['proj_bulk'])
+
+            # Mutating DATA only changes proj_data_charmbulk
+            data_f.write_bytes(b'v2_data_changed')
+            os.utime(data_f, ns=(data_f.stat().st_atime_ns, data_f.stat().st_mtime_ns + 1_000_000))
+            h_data = hashes()
+            self.assertNotEqual(h_data['proj_data_charmbulk'], h_mc['proj_data_charmbulk'])
+            self.assertEqual(h_data['proj_mc_charmbulk'], h_mc['proj_mc_charmbulk'])
+            self.assertEqual(h_data['make_mean_pt_bins'], h_mc['make_mean_pt_bins'])
+            self.assertEqual(h_data['proj_bulk'], h_mc['proj_bulk'])
+
+            # Mutating bulk only changes make_mean_pt_bins & proj_bulk
+            bulk_f.write_bytes(b'v2_bulk_changed')
+            os.utime(bulk_f, ns=(bulk_f.stat().st_atime_ns, bulk_f.stat().st_mtime_ns + 1_000_000))
+            h_bulk = hashes()
+            self.assertNotEqual(h_bulk['make_mean_pt_bins'], h_data['make_mean_pt_bins'])
+            self.assertNotEqual(h_bulk['proj_bulk'], h_data['proj_bulk'])
+            self.assertEqual(h_bulk['proj_data_charmbulk'], h_data['proj_data_charmbulk'])
+            self.assertEqual(h_bulk['proj_mc_charmbulk'], h_data['proj_mc_charmbulk'])
+
+            # preprocessed: False skips external preprocessed stats
+            cfg_raw = {**cfg, 'projections': {**cfg['projections'], 'proj_data_charmbulk': {'preprocessed': False}}}
+            self.assertEqual(fp._external_input_stats(by_name['proj_data_charmbulk'], cfg_raw), [])
+
+    def test_runner_non_cas_preprocess_test_skip_and_only(self):
+        import json
+        import runner
+        from utils_common import save_yaml
+
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            prep = base / 'preprocess'
+            cfg_path = base / 'cfg.yml'
+            cfg = {
+                'outdir': str(base),
+                'suffix': 's1',
+                'groups': 'charmbulk',
+                'Dmeson': 'Dzero',
+                'ptbins': [1.0, 2.0],
+                'operations': {
+                    'preprocess': True,
+                    'make_mean_pt_bins': False,
+                },
+                'projections': {
+                    'proj_data_bulk': {'preprocessed': True, 'meanPtBins': 2},
+                },
+            }
+            cfg_path.write_text(yaml.safe_dump(cfg), encoding='utf-8')
+
+            calls = []
+
+            def fake_execute(self, task, sandbox, cutset_source_dir, checkpoint=False, resume=False):
+                calls.append((task.name, sandbox))
+                if task.name == 'preprocess':
+                    (prep / 'bulk').mkdir(parents=True, exist_ok=True)
+                    (prep / 'bulk' / 'AnalysisResults_bulk.root').write_bytes(b'bulk')
+                    save_yaml(prep / 'bulk' / 'meta.yaml', {})
+                elif task.name == 'make_mean_pt_bins':
+                    (sandbox / 'mean_pt_bins').mkdir(parents=True, exist_ok=True)
+                    (sandbox / 'mean_pt_bins' / 'edges.yml').write_text('nbins: 2\n', encoding='utf-8')
+                return '00:00', 0, [f'python {task.script}']
+
+            # 1. direct mode runs preprocess with sandbox=None, no .cache/preprocess, no manifest entry
+            with patch.object(runner.TaskExecutor, 'execute', fake_execute):
+                runner.run(str(cfg_path), workers=1, mode='direct')
+            self.assertEqual(calls, [('preprocess', None)])
+            self.assertFalse((base / '.cache' / 'preprocess').exists())
+            manifest_path = base / 'cutvar_s1' / 'manifest.json'
+            self.assertFalse(manifest_path.exists())
+
+            # 2. --only runs a task even when operations.<op> is False, and records commands in _meta.json
+            calls.clear()
+            with patch.object(runner.TaskExecutor, 'execute', fake_execute):
+                runner.run(str(cfg_path), workers=1, mode='direct', only=['make_mean_pt_bins'])
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0][0], 'make_mean_pt_bins')
+            self.assertIsNotNone(calls[0][1])
+            manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+            self.assertIn('make_mean_pt_bins', manifest)
+            self.assertNotIn('preprocess', manifest)
+            meta = json.loads((base / '.cache' / 'make_mean_pt_bins' / manifest['make_mean_pt_bins'] / '_meta.json')
+                              .read_text(encoding='utf-8'))
+            self.assertEqual(meta['commands'], ['python make_mean_pt_bins.py'])
+
+            # 3. --mode test skips preprocess even when operations.preprocess=True, still runs consumer
+            cfg['operations']['make_mean_pt_bins'] = True
+            cfg_path.write_text(yaml.safe_dump(cfg), encoding='utf-8')
+            calls.clear()
+            with patch.object(runner.TaskExecutor, 'execute', fake_execute):
+                runner.run(str(cfg_path), workers=1, mode='test')
+            self.assertEqual([name for name, _ in calls], ['make_mean_pt_bins'])
+
+            # 4. Unknown task in --only fails fast
+            with self.assertRaises(ValueError):
+                runner.run(str(cfg_path), workers=1, mode='test', only=['no_such_task'])
 if __name__ == '__main__':
     unittest.main()

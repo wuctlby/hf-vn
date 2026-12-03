@@ -2,7 +2,13 @@
 import warnings
 import ROOT
 
-from utils_common import bin_label, mean_pt_bins, run_directory, write_object
+from utils_common import (
+    bin_label,
+    mean_pt_bins,
+    preprocessed_files,
+    run_directory,
+    write_object,
+)
 from utils_label import SIDES
 from utils_list import list_files
 from utils_thn import (
@@ -27,7 +33,7 @@ def _accumulate_hist(store, key, hist):
         store[key].Add(hist)
 
 
-def load_sparse(config, process, name, pt_index=None):
+def load_sparse(config, process, name, pt_index=None, cuts=None):
     """Stream (sparse, axes) one input file at a time and release after each file.
 
     ``name`` selects the sparse. Bulk is event-level (no D-meson pT splitting),
@@ -37,18 +43,12 @@ def load_sparse(config, process, name, pt_index=None):
     n_pt_bins = len(config['ptbins']) - 1
     is_bulk = name == 'Bulk'
     low, high = (None, None) if is_bulk else config['ptbins'][pt_index:pt_index + 2]
-    folder = 'bulk' if is_bulk else bin_label(low, high)
     preprocessed = bool(process.get('preprocessed', False))
 
     # Resolve (filename, input_selections) pairs upfront
     if preprocessed:
-        directory = run_directory(config) / 'preprocess' / folder / 'DATA'
-        files = sorted(
-            p for p in directory.glob(f'AnalysisResults_{folder}*.root')
-            if not p.name.endswith('.partial.root')
-        )
-        if not files:
-            raise FileNotFoundError(f'No preprocessed {name} sparse under {directory}')
+        target = 'bulk' if is_bulk else 'data'
+        files = preprocessed_files(config, target, pt_range=None if is_bulk else (low, high), cuts=cuts)
         items = [(filename, None) for filename in files]
     else:
         if process.get('files'):
@@ -98,7 +98,12 @@ def proj_data(config, process, cutset, output):
     for index, (low, high) in enumerate(zip(config['ptbins'][:-1], config['ptbins'][1:])):
         label = bin_label(low, high)
         store = {}
-        for sparse, axes in load_sparse(config, process, 'CharmBulk', index):
+        cuts = {
+            var: cutset[var]['max'][index]
+            for var in ('ScoreBkg', 'ScorePrompt', 'ScoreFD')
+            if cutset and var in cutset
+        }
+        for sparse, axes in load_sparse(config, process, 'CharmBulk', index, cuts=cuts):
             set_range(sparse, axes, 'Pt', [low, high])
             apply_selections(sparse, axes, process.get('selections'), index, n_pt_bins)
             apply_cutset(sparse, axes, cutset, index)
@@ -171,7 +176,12 @@ def proj_data_charmbulk(config, process, cutset, output):
             if cutset else {}
         )
 
-        for sparse, axes in load_sparse(config, process, 'CharmBulk', i_pt):
+        cuts = {
+            var: cutset[var]['max'][i_pt]
+            for var in ('ScoreBkg', 'ScorePrompt', 'ScoreFD')
+            if cutset and var in cutset
+        }
+        for sparse, axes in load_sparse(config, process, 'CharmBulk', i_pt, cuts=cuts):
             set_range(sparse, axes, 'Pt', [low, high])
             apply_selections(sparse, axes, sels, i_pt, n_pt_bins)
             projects = fast_projection(sparse, axes, scenarios, [cutset_sels])[0]

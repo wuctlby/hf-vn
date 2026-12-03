@@ -62,6 +62,21 @@ def pack_selections(sels):
     return result
 
 
+SCORE_CUT_AXES = {
+    'bkg_cuts': 'ScoreBkg',
+    'prompt_cuts': 'ScorePrompt',
+    'fd_cuts': 'ScoreFD',
+    'non-prompt_cuts': 'ScoreFD',
+}
+
+
+def extend_pt_selection(sels, n_pt):
+    """Extend a pT-dependent selection list to ``n_pt`` entries (repeat last, trim extras)."""
+    if not sels:
+        raise ValueError('Empty pT-dependent selection')
+    return (list(sels) + [sels[-1]] * n_pt)[:n_pt]
+
+
 def apply_selections(sparse, axes, sels, pt_index, nPtbins):
     """Apply configured cuts on the axes available in this sparse."""
     if isinstance(sparse, dict):
@@ -70,33 +85,14 @@ def apply_selections(sparse, axes, sels, pt_index, nPtbins):
                 apply_selections(sparse[key], sub_axes, sels, pt_index, nPtbins)
         return
 
-    def _extend_sel(sels, nPtBins):
-        """Extend the selection with given nPtBins
-        
-        Extension rules:
-            - if `len(sel) == 1`, extend it to nPtBins;
-            - if `len(sel) < nPtBins`, extend it with the last value to nPtBins;
-            - if `len(sel) > nPtBins`, nothing to do.
-        """
-        if not sels:
-            raise ValueError('Empty pT-dependent selection')
-        if len(sels) == 1:
-            sels = [sels[0]] * nPtBins
-        elif len(sels) < nPtBins:
-            sels = list(sels) + [sels[-1]] * (nPtBins - len(sels))
-        return sels
-
     selected = pack_selections(sels)
     if 'fd_cuts' in selected and 'non-prompt_cuts' in selected:
         raise ValueError('Specify fd_cuts or non-prompt_cuts, not both')
     for name, value in selected.items():
-        if name in ('bkg_cuts', 'prompt_cuts', 'fd_cuts', 'non-prompt_cuts'): # pt-dependent cuts
-            variable = {'bkg_cuts': 'ScoreBkg', 
-                        'prompt_cuts': 'ScorePrompt',
-                        'fd_cuts': 'ScoreFD',
-                        'non-prompt_cuts': 'ScoreFD'}[name] # map to sparse axis
+        if name in SCORE_CUT_AXES:  # pt-dependent cuts
+            variable = SCORE_CUT_AXES[name]
             if variable in axes:
-                value = _extend_sel(value, nPtbins)
+                value = extend_pt_selection(value, nPtbins)
                 set_range(sparse, axes, variable, [0, value[pt_index]])
             else:
                 logger.debug('%s: %s not in sparse %s axes (%s); skipping', name, variable, sparse.GetName(), sorted(axes))

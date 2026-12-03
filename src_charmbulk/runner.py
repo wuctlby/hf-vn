@@ -16,6 +16,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -28,7 +29,7 @@ from pathlib import Path
 import yaml
 from alive_progress import alive_bar
 
-from utils_common import REPO, open_yaml
+from utils_common import REPO, open_yaml, preprocess_dir
 from utils_log import elapsed, logger, read_tail, set_log_file, strip_ansi
 from utils_runner import CHECKPOINT, CacheStore, Fingerprinter, MARKER, save_json
 from utils_tasks import TASK_GROUPS, TASKS_BASE
@@ -56,6 +57,20 @@ def _echo_line(clean, seen_warns=None):
         elif not (clean.lstrip().startswith('Traceback') or 'Error in <' in clean):
             return
         print(clean.rstrip('\r\n'), flush=True)
+
+
+def _repro_test_cmd(config_path, task_name, workers):
+    """Build a copy-pasteable safe single-task test command via runner.py."""
+    cmd = [
+        sys.executable,
+        str(Path(__file__).resolve()),
+        str(config_path),
+        '--mode', 'test',
+        '--only', task_name,
+    ]
+    if workers > 1:
+        cmd += ['-w', str(workers)]
+    return shlex.join(cmd)
 
 
 # ── Block 3: TaskExecutor (Sandbox Wiring, Subprocess & Parallelism) ──────────
@@ -100,24 +115,35 @@ class TaskExecutor:
         return created
 
     def execute(self, task, sandbox, cutset_source_dir, checkpoint=False, resume=False):
-        """Run a task inside sandbox with CAS_RUNNER_ROOT set and logs captured."""
-        env = {**os.environ, 'CAS_RUNNER_ROOT': str(sandbox), 'PYTHONUNBUFFERED': '1'}
+        """Run a task (in sandbox if provided, or directly for non-CAS tasks) with logs captured."""
+        env = {k: v for k, v in os.environ.items() if k != 'CAS_RUNNER_ROOT'}
+        env['PYTHONUNBUFFERED'] = '1'
+        if sandbox is not None:
+            env['CAS_RUNNER_ROOT'] = str(sandbox)
         log_path = self.logs_dir / f'{task.name}.log'
-        t0 = time.monotonic() # timmer for this task
+        t0 = time.monotonic()  # timer for this task
         seen_warns = set()  # shared by every cutset of this task, so one warning echoes once
         with log_path.open('w', encoding='utf-8', buffering=1) as log_file:
             if task.expand == 'cutset':
-                warns = self._run_cutsets(task, sandbox, cutset_source_dir, env, log_file, log_path,
-                                          checkpoint=checkpoint, resume=resume, seen_warns=seen_warns)
+                warns, executed_cmds = self._run_cutsets(
+                    task, sandbox, cutset_source_dir, env, log_file, log_path,
+                    checkpoint=checkpoint, resume=resume, seen_warns=seen_warns,
+                )
             else:
                 cmd = [sys.executable, str(task.script_path), self.config_path]
                 if task.script in ('efficiencies.py', 'mass_fit.py'):
                     cmd += [str(sandbox / task.inputs[0])]
 
-                # parallelize task internally for preprocess.py and pre_fit (which are not parallelized outside)
+                # parallelize task internally for preprocess.py, make_mean_pt_bins.py, and pre_fit
                 if task.expand == 'inner' and self.workers > 1:
                     cmd += ['-w', str(self.workers)]
                 cmd += list(task.args)
+                cmd_str = shlex.join(cmd)
+                executed_cmds = [cmd_str]
+                log_file.write(f'[cmd] {cmd_str}\n')
+                logger.info('  [cmd] %s', cmd_str)
+                if task.cached:
+                    logger.info('  [repro:test] %s', _repro_test_cmd(self.config_path, task.name, self.workers))
                 try:
                     with alive_bar(title=task.name, receipt=False, disable=not sys.stdout.isatty()) as bar:
                         def _on_status(msg):
@@ -128,7 +154,7 @@ class TaskExecutor:
                     log_file.flush()
                     logger.error('[FAIL] %s (log: %s)\n%s', task.name, log_path, read_tail(log_path).rstrip())
                     raise
-        return elapsed(t0), warns
+        return elapsed(t0), warns, executed_cmds
 
     @staticmethod
     def _run_cmd(cmd, env, log_file, on_status=None, seen_warns=None) -> int:
@@ -185,9 +211,16 @@ class TaskExecutor:
 
         if not cmds:
             log_file.write(f'[resume] all {len(ids)} cutsets already done, skipped\n')
-            return 0
+            return 0, []
         if done:
             log_file.write(f'[resume] skipping {len(done)} done cutsets, running {len(cmds)}\n')
+
+        executed_cmds = [shlex.join(cmd) for _, cmd in cmds]
+        extra = f' (+{len(cmds) - 1} cutsets)' if len(cmds) > 1 else ''
+        logger.info('  [cmd] %s%s', executed_cmds[0], extra)
+        logger.info('  [repro:test] %s', _repro_test_cmd(self.config_path, task.name, self.workers))
+        for cid, cmd_str in zip((cid for cid, _ in cmds), executed_cmds):
+            log_file.write(f'[cmd:{cid}] {cmd_str}\n')
 
         sub_logs = {cid: self.logs_dir / f'.{task.name}_{cid}.log' for cid, _ in cmds}
         warns = 0
@@ -235,7 +268,7 @@ class TaskExecutor:
                     log_file.write(sub_logs[cid].read_text(encoding='utf-8', errors='replace'))
                     sub_logs[cid].unlink(missing_ok=True)
 
-        return warns
+        return warns, executed_cmds
 
     @staticmethod
     def _cutset_ids(base_dir):
@@ -311,7 +344,7 @@ def save_tag(main_dir, name, skip=TAG_SKIP):
     return tag_dir
 
 
-def run(config_path, workers=1, mode='direct', reuse_any_code=False, tag=None, no_resume=False):
+def run(config_path, workers=1, mode='direct', reuse_any_code=False, tag=None, no_resume=False, only=None):
     config = open_yaml(config_path)
     outdir = Path(config['outdir'])
     main_dir = outdir / f"cutvar_{config.get('suffix', '')}"
@@ -326,6 +359,20 @@ def run(config_path, workers=1, mode='direct', reuse_any_code=False, tag=None, n
     workflow = build_workflow(config)
     tasks_by_name = {t.name: t for t in workflow}
     ops = config.get('operations') or {}
+
+    only_set = set(only) if only else None
+    if only_set is not None:
+        unknown = sorted(only_set - set(tasks_by_name))
+        if unknown:
+            raise ValueError(
+                f"Unknown task(s) in --only: {unknown}; active tasks for group "
+                f"'{config.get('groups', 'charmbulk')}': {sorted(tasks_by_name)}"
+            )
+
+    def _task_selected(task):
+        if only_set is not None:
+            return task.name in only_set
+        return bool(ops.get(task.operation, False))
 
     store = CacheStore(outdir)
     fp = Fingerprinter(store.root)
@@ -345,11 +392,21 @@ def run(config_path, workers=1, mode='direct', reuse_any_code=False, tag=None, n
             changed, stale = set(), []
             for idx, task in enumerate(workflow, 1):
                 step = f'[{idx:2d}/{len(workflow):2d}]'
-                if not ops.get(task.operation, False):
+                if not _task_selected(task):
                     if any(d in changed for d in task.deps):
                         changed.add(task.name)
                         stale.append(task.name)
-                    logger.info('%s [off]  %s', step, task.name)
+                    status_tag = 'skip' if only_set is not None else 'off'
+                    logger.info('%s [%-4s] %s', step, status_tag, task.name)
+                    continue
+
+                if not task.cached:
+                    if mode == 'test':
+                        logger.info('%s [test:skip] %s (non-CAS; reusing %s)', step, task.name, preprocess_dir(config))
+                        continue
+                    dur, warns, _ = executor.execute(task, sandbox=None, cutset_source_dir=None)
+                    warn_tag = f' | warn:{warns}' if warns else ''
+                    logger.info('%s [done] %-20s %s (non-CAS)%s', step, task.name, dur, warn_tag)
                     continue
 
                 if mode == 'test':
@@ -357,7 +414,7 @@ def run(config_path, workers=1, mode='direct', reuse_any_code=False, tag=None, n
                     sandbox.mkdir(parents=True, exist_ok=True)
                     executor.link_inputs(sandbox, task, tasks_by_name, main_dir, skip_existing=True)
                     cutset_dir = sandbox if (sandbox / 'cutsets').exists() else main_dir
-                    dur, warns = executor.execute(task, sandbox, cutset_dir)
+                    dur, warns, _ = executor.execute(task, sandbox, cutset_dir)
                     warn_tag = f' | warn:{warns}' if warns else ''
                     logger.info('%s [test:done] %-20s %s -> %s%s', step, task.name, dur, sandbox, warn_tag)
                     continue
@@ -385,9 +442,11 @@ def run(config_path, workers=1, mode='direct', reuse_any_code=False, tag=None, n
                 checkpoint = (task.expand == 'cutset')
                 try:
                     input_links = executor.link_inputs(entry, task, tasks_by_name, main_dir)
-                    dur, warns = executor.execute(task, entry, main_dir, checkpoint=checkpoint, resume=resume)
+                    dur, warns, executed_cmds = executor.execute(
+                        task, entry, main_dir, checkpoint=checkpoint, resume=resume,
+                    )
                     deps_map = {d: manifest.get(d, 'external') for d in task.deps}
-                    store.commit(entry, task, data_h, code_h, config, deps_map, input_links)
+                    store.commit(entry, task, data_h, code_h, config, deps_map, input_links, commands=executed_cmds)
                     (entry / CHECKPOINT).unlink(missing_ok=True)
                 except BaseException as err:
                     if resume and isinstance(err, FileNotFoundError):
@@ -425,6 +484,8 @@ if __name__ == '__main__':
     parser.add_argument('config', help='Path to YAML config file')
     parser.add_argument('-w', '--workers', type=int, default=1)
     parser.add_argument('--mode', choices=('direct', 'cache', 'test'), default='direct')
+    parser.add_argument('--only', nargs='+', metavar='TASK',
+                        help='Run only the named task(s), overriding operations.<op>')
     parser.add_argument('--reuse-any-code', action='store_true',
                         help='In cache mode, reuse latest cached code_hash if data_hash matches')
     parser.add_argument('--tag', help='Copy real outputs (excl. preprocess/projs) into cutvar_*/tags/NAME/')
@@ -450,4 +511,4 @@ if __name__ == '__main__':
         logger.info('Tagged existing outputs as %r -> %s', args.tag, tag_dir)
     else:
         run(args.config, workers=args.workers, mode=args.mode, reuse_any_code=args.reuse_any_code,
-            tag=args.tag, no_resume=args.no_resume)
+            tag=args.tag, no_resume=args.no_resume, only=args.only)

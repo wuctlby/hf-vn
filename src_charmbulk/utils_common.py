@@ -1,3 +1,4 @@
+import json
 import os
 import math
 from pathlib import Path
@@ -5,6 +6,9 @@ import yaml
 from array import array
 import ROOT
 from ROOT import TFile, TH1D, TH2D
+
+from utils_list import list_files
+from utils_log import logger
 ROOT.gErrorIgnoreLevel = ROOT.kWarning
 
 # Repository layout (single source of truth).  Moving the analysis source into
@@ -19,31 +23,66 @@ def check_edges(edges):
         raise ValueError(f'Expected finite, increasing bin edges: {edges}')
     return edges
 
-def mean_pt_bins(config):
-    """Mean-pT bin edges from the charm-bulk data projection."""
-    mpb_cfg = config.get('projections', {}).get('proj_data_bulk', {}).get('meanPtBins', {})
-
+DEFAULT_QUANTILE_LEVELS = (0.0015, 0.9985)  # ±3σ (2.96σ)
+VALID_MEAN_PT_SOURCES = ('sym', 'a_side', 'b_side')
+DEFAULT_MEAN_PT_SOURCE = 'sym'  # default source for meanPtBins if not specified
+def parser_mean_pt_bins(config):
+    """Return configuration for mean-pT binning, with defaults filled in.
+    Aligns with make_mean_pt_bins.py and mean_pt_bins()"""
+    bulk_cfg = (config.get('projections') or {}).get('proj_data_bulk') or {}
+    if not bulk_cfg.get('preprocessed', False):
+        raise ValueError(
+            'Only preprocessed Bulk data is supported for mean-pT binning; set projections.proj_data_bulk.preprocessed: true in config'
+        )
+    if bulk_cfg.get('selections'):
+        raise ValueError(
+            'Auto meanPtBins requires empty projections.proj_data_bulk.selections '
+            '(apply event-level selections in preprocess)'
+        )
+    mpb_cfg = bulk_cfg.get('meanPtBins')
     if mpb_cfg is None:
         raise ValueError('Missing meanPtBins configuration in projections.proj_data_bulk')
+
     if isinstance(mpb_cfg, dict):
-        mpb_cfg['quantile_levels'] = mpb_cfg.get('quantile_levels', [0.0015, 0.9985])
-        mpb_cfg['source'] = mpb_cfg.get('source', 'sym')
-        mpb_cfg['nbins'] = mpb_cfg.get('nbins', 8)
-    elif isinstance(mpb_cfg, int):
-        mpb_cfg = {'nbins': mpb_cfg, 'quantile_levels': [0.0015, 0.9985], 'source': 'sym'}
+        nbins = mpb_cfg.get('nbins', 8)
+        quantile_levels = mpb_cfg.get('quantile_levels', DEFAULT_QUANTILE_LEVELS)
+        source = mpb_cfg.get('source', DEFAULT_MEAN_PT_SOURCE)
+    elif type(mpb_cfg) is int:
+        nbins = mpb_cfg
+        quantile_levels = DEFAULT_QUANTILE_LEVELS
+        source = DEFAULT_MEAN_PT_SOURCE
     else:
-        raise ValueError(f'Invalid meanPtBins configuration: {mpb_cfg}')
+        raise ValueError(f'Invalid meanPtBins configuration: {mpb_cfg!r}')
 
-    run = run_directory(config)
-    edges = run / 'mean_pt_bins' / 'edges.yml'
-    with open(edges, 'r') as f:
-        edges = yaml.safe_load(f)
-    if edges['quantile_levels'] != mpb_cfg['quantile_levels']:
-        raise ValueError(f'Quantile levels mismatch: {edges["quantile_levels"]} vs {mpb_cfg["quantile_levels"]}')
-    if edges['nbins'] != mpb_cfg['nbins']:
-        raise ValueError(f'Number of bins mismatch: {edges["nbins"]} vs {mpb_cfg["nbins"]}')
+    q_low, q_high = map(float, quantile_levels)
+    if not (0.0 <= q_low < q_high <= 1.0):
+        raise ValueError(f'Invalid quantile levels: {quantile_levels}')
+    if source not in VALID_MEAN_PT_SOURCES:
+        raise ValueError(f'Invalid meanPtBins.source {source!r}; expected one of {VALID_MEAN_PT_SOURCES}')
 
-    return check_edges(edges['sources'][mpb_cfg['source']]['edges'])
+    return {
+        'nbins': nbins,
+        'quantile_levels': [q_low, q_high],
+        'source': source,
+    }
+
+def mean_pt_bins(config):
+    """Mean-pT bin edges from the charm-bulk data projection."""
+    mpb_cfg = parser_mean_pt_bins(config)
+    edges_path = run_directory(config) / 'mean_pt_bins' / 'edges.yml'
+    if not edges_path.is_file():
+        raise FileNotFoundError(
+            f'Missing {edges_path}; run make_mean_pt_bins first '
+            '(set operations.make_mean_pt_bins: true)'
+        )
+    with open(edges_path, 'r') as f:
+        edges_data = yaml.safe_load(f)
+    if edges_data['quantile_levels'] != mpb_cfg['quantile_levels']:
+        raise ValueError(f'Quantile levels mismatch: {edges_data["quantile_levels"]} vs {mpb_cfg["quantile_levels"]}')
+    if edges_data['nbins'] != mpb_cfg['nbins']:
+        raise ValueError(f'Number of bins mismatch: {edges_data["nbins"]} vs {mpb_cfg["nbins"]}')
+
+    return check_edges(edges_data['sources'][mpb_cfg['source']]['edges'])
 
 def open_root(path, mode='READ'): # what's the benifit of this function?  it just wraps TFile.Open and raises OSError on failure
     """Open a ROOT file and raise OSError on failure."""
@@ -74,6 +113,87 @@ def bin_label(low, high, scale=10, name='pt'):
         number = round(value * scale, 8)
         return f'{number:g}'.replace('.', 'd')
     return f'{name}_{encode(low)}_{encode(high)}'
+
+def save_json(path, payload):
+    """Atomically write JSON via temp file + rename."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f'.{path.name}.tmp_{os.getpid()}')
+    try:
+        tmp.write_text(json.dumps(payload, indent=2, sort_keys=True, default=str), encoding='utf-8')
+        tmp.replace(path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def save_yaml(path, payload, default_flow_style=None):
+    """Atomically write YAML via temp file + rename."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f'.{path.name}.tmp_{os.getpid()}')
+    try:
+        tmp.write_text(
+            yaml.safe_dump(payload, sort_keys=True, default_flow_style=default_flow_style),
+            encoding='utf-8',
+        )
+        tmp.replace(path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def preprocess_dir(config):
+    """Return the resolved root directory for preprocessed ROOT shards."""
+    prep_cfg = config.get('preprocess') or {}
+    base = prep_cfg.get('outdir') or config.get('outdir')
+    if not base:
+        raise ValueError("Missing 'preprocess.outdir' and 'outdir' in config")
+    return (Path(base) / 'preprocess').resolve()
+
+
+def preprocessed_files(config, target, pt_range=None, cuts=None):
+    """Return sorted preprocessed ROOT files under ``preprocess/<target>``, warning on looser cuts."""
+    target_dir = preprocess_dir(config) / target
+    if not target_dir.is_dir():
+        raise FileNotFoundError(f'Missing preprocessed directory: {target_dir}')
+    if pt_range is None:
+        return list_files(target_dir, prefix=f'AnalysisResults_{target}', suffix='.root', exfix='.partial')
+
+    low, high = float(pt_range[0]), float(pt_range[1])
+    meta_path = target_dir / 'meta.yaml'
+    meta = (open_yaml(meta_path) or {}) if meta_path.is_file() else {}
+    prep_pt_edges = meta.get('Pt')
+    if prep_pt_edges:
+        # save idxs of bins that overlap with the requested range
+        idxs = [
+            i for i in range(len(prep_pt_edges) - 1)
+            if prep_pt_edges[i] < high - 1e-9 and prep_pt_edges[i + 1] > low + 1e-9
+        ]
+        # check that the requested range is fully covered by the preprocessed bins
+        if not idxs or prep_pt_edges[idxs[0]] > low + 1e-9 or prep_pt_edges[idxs[-1] + 1] < high - 1e-9:
+            raise FileNotFoundError(
+                f'Preprocessed {target} pT {prep_pt_edges} does not cover [{low:g}, {high:g}] under {target_dir}'
+            )
+        dirs = [target_dir / bin_label(prep_pt_edges[i], prep_pt_edges[i + 1]) for i in idxs]
+        for cut_key, cut in (cuts or {}).items():
+            if cut is not None and cut_key in meta:
+                prep_limit = min(meta[cut_key][i] for i in idxs)
+                if float(cut) > prep_limit + 1e-9:
+                    logger.warning(
+                        'Requested %s=%g for %s pT [%g, %g] is looser than preprocessed limit %g (%s)',
+                        cut_key, cut, target, low, high, prep_limit, [d.name for d in dirs],
+                    )
+    else:
+        dirs = [target_dir / bin_label(low, high)]
+
+    files = []
+    for d in dirs:
+        if not d.is_dir():
+            raise FileNotFoundError(f'Missing preprocessed {target} directory {d}')
+        files.extend(list_files(d, prefix=f'AnalysisResults_{d.name}', suffix='.root', exfix='.partial'))
+    return files
+
 
 def run_directory(config):
     root = os.environ.get('CAS_RUNNER_ROOT')

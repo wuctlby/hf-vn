@@ -14,7 +14,9 @@ import ROOT
 import yaml
 
 from utils_common import (
+    parser_mean_pt_bins,
     open_yaml,
+    preprocessed_files,
     run_directory,
 )
 from utils_log import elapsed, logger
@@ -23,6 +25,41 @@ ROOT.gROOT.SetBatch(True)
 ROOT.TH1.AddDirectory(False)
 ROOT.EnableThreadSafety()
 N_CPUS = os.cpu_count() or 1
+
+import multiprocessing as mp
+import tempfile
+
+
+def _sum_bulk_chunk(args):
+    """Stream-sum Bulk/hMeanPtAxB over a file chunk in one process and write uncompressed handoff."""
+    paths, out_file = args
+    import ROOT
+    ROOT.gROOT.SetBatch(True)
+    ROOT.TH1.AddDirectory(False)
+
+    total = None
+    for path in paths:
+        h = None
+        try:
+            with ROOT.TFile.Open(str(path), 'READ') as f:
+                h = f.Get('Bulk/hMeanPtAxB')
+                h.SetDirectory(0)
+            if total is None:
+                total = h
+                h = None
+            else:
+                total.Add(h)
+        except Exception as e:
+            raise RuntimeError(f'Error processing file {path}: {e}') from e
+        finally:
+            if h is not None:
+                h.Delete()
+
+    # compress=0: uncompressed local handoff
+    with ROOT.TFile.Open(str(out_file), 'RECREATE', '', 0) as out:
+        out.WriteTObject(total, 'hMeanPtAxB')
+    total.Delete()
+    return out_file
 
 
 def build_cdf_hist(hist, name):
@@ -99,31 +136,10 @@ def evaluate_events(hist, low, high, draw=True, draw_high=True, pad_bins=3):
 def make_mean_pt_bins(config, workers=1, outdir=None):
     """Aggregate preprocessed Bulk/hMeanPtAxB -> cdf.root and derive edges for all sources -> edges.yml."""
     config = open_yaml(config)
-    bulk_cfg = (config.get('projections') or {}).get('proj_data_bulk') or {}
-    if not bulk_cfg.get('preprocessed', False):
-        raise ValueError(
-            'Only preprocessed Bulk data is supported for mean-pT binning; set projections.proj_data_bulk.preprocessed: true in config'
-        )
-    if bulk_cfg.get('selections'):
-        raise ValueError(
-            'Auto meanPtBins requires empty projections.proj_data_bulk.selections '
-            '(apply event-level selections in preprocess)'
-        )
 
-    pt_bins_config = bulk_cfg.get('meanPtBins')
-    if pt_bins_config is None:
-        raise ValueError(
-            'Missing projections.proj_data_bulk.meanPtBins in config; '
-            'must be an int >= 2 or a dict with nbins and quantile_levels'
-        )
-    if isinstance(pt_bins_config, int):
-        if pt_bins_config < 2:
-            raise ValueError('meanPtBins must be an int >= 2')
-        nbins = pt_bins_config
-        quantile_levels = [0.0, 1.0]
-    elif isinstance(pt_bins_config, dict):
-        nbins = pt_bins_config.get('nbins')
-        quantile_levels = pt_bins_config.get('quantile_levels', [0.0, 1.0])
+    mpb_cfg = parser_mean_pt_bins(config)
+    nbins = mpb_cfg['nbins']
+    quantile_levels = mpb_cfg['quantile_levels']
 
     run = run_directory(config)
     if outdir is not None:
@@ -134,30 +150,80 @@ def make_mean_pt_bins(config, workers=1, outdir=None):
 
     # === Build the CDF from 2D Bulk/hMeanPtAxB ===================================================
     workers = max(workers, N_CPUS // 2 + N_CPUS // 4)
-    bulk_dir = run / 'preprocess' / 'bulk' / 'DATA'
-    files = sorted(
-        p for p in bulk_dir.glob('AnalysisResults_bulk*.root')
-        if not p.name.endswith('.partial.root')
-    )
-    def _load_file(path):
+    files = preprocessed_files(config, 'bulk')
+    # def _load_file(path):
+    #     with ROOT.TFile.Open(str(path), 'READ') as f:
+    #         h = f.Get('Bulk/hMeanPtAxB')
+    #         h.SetDirectory(0)
+    #         return h
+    # h_axb = _load_file(files[0])
+    # with ThreadPoolExecutor(max_workers=workers) as executor:
+    #     futures = {executor.submit(_load_file, f): f for f in files[1:]}
+    #     for future in as_completed(futures):
+    #         path = futures[future]
+    #         h = None
+    #         try:
+    #             h = future.result()
+    #             h_axb.Add(h)
+    #         except Exception as e:
+    #             logger.error('Error processing file %s: %s', path, e)
+    #             raise
+    #         finally:
+    #             if h is not None:
+    #                 h.Delete()
+
+    # h_axb = _load_file(files[0])
+    # for path in files[1:]:
+    #     h = None
+    #     try:
+    #         h = _load_file(path)
+    #         h_axb.Add(h)
+    #     except Exception as e:
+    #         logger.error('Error processing file %s: %s', path, e)
+    #         raise
+    #     finally:
+    #         if h is not None:
+    #             h.Delete()
+    
+    def _load_file(path, obj_path='Bulk/hMeanPtAxB'):
         with ROOT.TFile.Open(str(path), 'READ') as f:
-            h = f.Get('Bulk/hMeanPtAxB')
+            h = f.Get(obj_path)
             h.SetDirectory(0)
             return h
-    h_axb = _load_file(files[0])
-    with ThreadPoolExecutor(max_workers=workers) as executor:
-        futures = {executor.submit(_load_file, f): f for f in files[1:]}
-        for future in as_completed(futures):
-            path = futures[future]
+
+    if len(files) <= 200 or workers <= 1:
+        h_axb = _load_file(files[0])
+        for path in files[1:]:
+            h = None
             try:
-                h = future.result()
+                h = _load_file(path)
                 h_axb.Add(h)
             except Exception as e:
                 logger.error('Error processing file %s: %s', path, e)
                 raise
             finally:
-                h.Delete()
+                if h is not None:
+                    h.Delete()
+    else:
+        n_procs = min(workers, 8, max(1, len(files) // 60))
+        with tempfile.TemporaryDirectory(prefix='mpb_chunks_') as tmp_dir:
+            jobs = [
+                (files[i::n_procs], str(Path(tmp_dir) / f'part_{i}.root'))
+                for i in range(n_procs)
+            ]
+            with mp.get_context('spawn').Pool(processes=n_procs) as pool:
+                part_files = pool.map(_sum_bulk_chunk, jobs)
 
+            h_axb = _load_file(part_files[0], 'hMeanPtAxB')
+            for part in part_files[1:]:
+                h = None
+                try:
+                    h = _load_file(part, 'hMeanPtAxB')
+                    h_axb.Add(h)
+                finally:
+                    if h is not None:
+                        h.Delete()
+    
     h_a = h_axb.ProjectionX('hMeanPtA', 0, -1, 'e')
     h_b = h_axb.ProjectionY('hMeanPtB', 0, -1, 'e')
     h_a.SetDirectory(0)
@@ -201,6 +267,7 @@ def make_mean_pt_bins(config, workers=1, outdir=None):
             else:
                 edge = src_edges[int(np.argmin(np.abs(cdf_vals - q)))]  # bin edge closest to target quantile
             quantile_src_edges.append(edge)
+        quantile_src_edges = [round(float(x), 6) for x in quantile_src_edges]
 
         logger.info('Source %s (%s):', src_key, src_name)
         bin_stats = []
@@ -216,7 +283,7 @@ def make_mean_pt_bins(config, workers=1, outdir=None):
             b_frac = round(b_events / b_total, 6) if b_total > 0 else 0.0
             if a_events <= 0 or b_events <= 0:
                 logger.warning('Empty side in %s bin %d [%.6g, %.6g): A=%.0f, B=%.0f',
-                               src_key, idx, low, high, a_events, b_events)
+                                src_key, idx, low, high, a_events, b_events)
             bin_stats.append({
                 "index": idx,
                 "range": [float(low), float(high)],
@@ -236,7 +303,7 @@ def make_mean_pt_bins(config, workers=1, outdir=None):
         edges_by_source[src_key] = quantile_src_edges
         sources_payload[src_key] = {
             "source_histogram": str(src_name),
-            "edges": [float(x) for x in quantile_src_edges],
+            "edges": [x for x in quantile_src_edges],
             "bins": bin_stats,
         }
 
@@ -247,7 +314,7 @@ def make_mean_pt_bins(config, workers=1, outdir=None):
     )
     payload = {
         "nbins": int(nbins),
-        "quantile_levels": [float(q) for q in quantile_levels],
+        "quantile_levels": [float(x) for x in quantile_levels],
         "sources": sources_payload,
     }
 
@@ -472,7 +539,8 @@ def make_mean_pt_bins(config, workers=1, outdir=None):
             h_frame.Draw()
             keep_objs.append(h_frame)
 
-            re_bin_styles = [bin_styles[2], bin_styles[0], bin_styles[1]]  # reorder to A side, A+B, B side for bottom pad
+            # reorder to up -> down A side, A+B, B side for bottom pad
+            re_bin_styles = [bin_styles[2], bin_styles[0], bin_styles[1]]
             for row, (src_key, _, color, _) in enumerate(re_bin_styles):
                 edges = edges_by_source[src_key]
                 y_lo, y_hi = row + 0.16, row + 0.84
@@ -526,20 +594,10 @@ if __name__ == '__main__':
         if args.outdir is None:
             raise ValueError('Testing mean-pT binning requires --outdir to be specified')
         config = open_yaml(args.config)
-        bulk_cfg = (config.get('projections') or {}).get('proj_data_bulk') or {}
-        pt_bins_config = bulk_cfg.get('meanPtBins')
-        if isinstance(pt_bins_config, int):
-            pt_bins_config = {'nbins': None, 'quantile_levels': [0.0, 1.0]}
-        elif isinstance(pt_bins_config, dict):
-            pt_bins_config['nbins'] = None
-            pt_bins_config['quantile_levels'] = pt_bins_config.get('quantile_levels', [0.0, 1.0])
-        else:
-            raise ValueError('Invalid mean-pT bins configuration')
+        mpb_cfg = parser_mean_pt_bins(config)
 
         for test_nbins in range(5, 21):
-            pt_bins_config['nbins'] = test_nbins
-            bulk_cfg['meanPtBins'] = pt_bins_config
-            config['projections']['proj_data_bulk'] = bulk_cfg
+            config['projections']['proj_data_bulk']['meanPtBins'] = {**mpb_cfg, 'nbins': test_nbins}
             test_outdir = Path(args.outdir) / 'mean_pt_bins' / 'test_nbins' / f'{test_nbins}'
             logger.info('Testing mean-pT binning with %d bins (all sources)', test_nbins)
             make_mean_pt_bins(config, workers=args.workers, outdir=test_outdir)

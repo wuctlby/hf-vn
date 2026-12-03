@@ -9,8 +9,7 @@ from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 
-from utils_common import SRC_CHARMBULK
-from utils_list import list_files
+from utils_common import SRC_CHARMBULK, open_yaml, preprocess_dir, preprocessed_files, save_json
 from utils_log import logger
 
 CHUNK_SIZE = 4 << 20  # 4 MiB read buffer
@@ -22,14 +21,6 @@ CODE_HASH_IGNORE = frozenset({
     'src_charmbulk/utils_log.py',
     'src_charmbulk/utils_list.py'}
 )
-
-
-def save_json(path, payload):
-    """Atomically write JSON via temp file + rename."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix('.json.tmp')
-    tmp.write_text(json.dumps(payload, indent=2, sort_keys=True, default=str), encoding='utf-8')
-    tmp.replace(path)
 
 
 def pick(config, keys):
@@ -196,15 +187,33 @@ class Fingerprinter:
 
     @staticmethod
     def _external_input_stats(task, config):
-        """Stat-based metadata signature for root task external inputs."""
-        if task.name != 'preprocess':
+        """Stat-based metadata signature for preprocessed target inputs (bulk / data / mc / ...)."""
+        if not task.prep:
             return []
+        proc_keys = [k.split('.', 1)[1] for k in task.config_keys if k.startswith('projections.')]
+        proc_cfg = (config.get('projections') or {}).get(proc_keys[0], {}) if proc_keys else {}
+        if proc_keys and not proc_cfg.get('preprocessed', False):
+            return []
+
+        target = task.prep
+        target_dir = preprocess_dir(config) / target
+        meta_path = target_dir / 'meta.yaml'
+        meta = (open_yaml(meta_path) or {}) if meta_path.is_file() else {}
+        is_pt_split = ('Pt' in meta) or (target != 'bulk' and any(target_dir.glob('pt_*')))
+        if is_pt_split:
+            ptbins = config['ptbins']
+            files = [
+                f for low, high in zip(ptbins[:-1], ptbins[1:])
+                for f in preprocessed_files(config, target, pt_range=(low, high))
+            ]
+        else:
+            files = preprocessed_files(config, target)
+
         stats = []
-        for entry in config.get('preprocess', {}).get('inputs', []):
-            for filepath in list_files(entry['files'], suffix='.root'):
-                resolved = Path(filepath).resolve()
-                st = resolved.stat()
-                stats.append(f'{resolved}:{st.st_size}:{st.st_mtime_ns}')
+        for filepath in files:
+            resolved = Path(filepath).resolve()
+            st = resolved.stat()
+            stats.append(f'{resolved}:{st.st_size}:{st.st_mtime_ns}')
         return sorted(set(stats))
 
 
@@ -261,7 +270,7 @@ class CacheStore:
         entry.mkdir(parents=True, exist_ok=True)
         return entry
 
-    def commit(self, entry, task, data_h, code_h, config, deps_map, input_links):
+    def commit(self, entry, task, data_h, code_h, config, deps_map, input_links, commands=None):
         """Unlink temporary inputs, verify outputs, and atomically write _meta.json."""
         for link in input_links:
             if link.is_symlink():
@@ -271,14 +280,17 @@ class CacheStore:
         if missing:
             raise FileNotFoundError(f"Task '{task.name}' finished without expected outputs: {missing}")
 
-        save_json(entry / MARKER, {
+        payload = {
             'task': task.name,
             'data_hash': data_h,
             'code_hash': code_h,
             'created_utc': datetime.now(timezone.utc).isoformat(timespec='seconds'),
             'config': pick(config, task.config_keys),
             'deps': deps_map,
-        })
+        }
+        if commands is not None:
+            payload['commands'] = commands
+        save_json(entry / MARKER, payload)
 
     @staticmethod
     def link_to_main(entry, main_dir, outputs):

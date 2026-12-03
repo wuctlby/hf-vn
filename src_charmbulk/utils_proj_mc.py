@@ -4,15 +4,14 @@ import math
 import ROOT
 from utils_thn import (get_sparse, select_mc_category, preserve_ranges, set_range,
                        apply_selections, apply_cutset, pack_selections, release_thn)
-from utils_common import bin_label, histogram, run_directory
+from utils_common import bin_label, histogram, preprocessed_files
 from utils_label import SIDES
 from utils_list import list_files
 
 
-def load_mc(config, process, pt_index):
+def load_mc(config, process, pt_index, cuts=None):
     """Stream (name, sparse, axes) one MC category at a time and release after use."""
     low, high = config['ptbins'][pt_index:pt_index + 2]
-    label = bin_label(low, high)
     nPtBins = len(config['ptbins']) - 1
     particle = config.get('Dmeson', 'Dzero')
     names = process.get('sparses')
@@ -26,13 +25,7 @@ def load_mc(config, process, pt_index):
 
     ### LOAD PREPROCESSED MC ###
     if process.get('preprocessed', False):
-        directory = run_directory(config) / 'preprocess' / label / 'MC'
-        files = sorted(
-            p for p in directory.glob(f'AnalysisResults_{label}*.root')
-            if not p.name.endswith('.partial.root')
-        )
-        if not files:
-            raise FileNotFoundError(f'No preprocessed MC under {directory}')
+        files = preprocessed_files(config, 'mc', pt_range=(low, high), cuts=cuts)
         for name in names:
             sparse, axes = None, None
             try:
@@ -219,8 +212,13 @@ def proj_mc(config, process, cutset, output):
     for index, (low, high) in enumerate(zip(config['ptbins'][:-1], config['ptbins'][1:])):
         label = bin_label(low, high)
         pt_directory = output.GetDirectory(label) or output.mkdir(label)
+        cuts = {
+            var: cutset[var]['max'][index]
+            for var in ('ScoreBkg', 'ScorePrompt', 'ScoreFD')
+            if cutset and var in cutset
+        }
         ### APPLY PROCESS SELECTIONS AND RECO CUTSET ###
-        for name, sparse, axes in load_mc(config, process, index):
+        for name, sparse, axes in load_mc(config, process, index, cuts=cuts):
             set_range(sparse, axes, 'Pt', [low, high])
             apply_selections(sparse, axes, process.get('selections'), index, nPtBins)
             if name.startswith('Reco'):
@@ -240,8 +238,13 @@ def proj_mc_charmbulk(config, process, cutset, output):
     for index, (low, high) in enumerate(zip(config['ptbins'][:-1], config['ptbins'][1:])):
         label = bin_label(low, high)
         pt_directory = output.GetDirectory(label) or output.mkdir(label)
+        cuts = {
+            var: cutset[var]['max'][index]
+            for var in ('ScoreBkg', 'ScorePrompt', 'ScoreFD')
+            if cutset and var in cutset
+        }
         ### APPLY PROCESS SELECTIONS AND RECO CUTSET ###
-        for name, sparse, axes in load_mc(config, process, index):
+        for name, sparse, axes in load_mc(config, process, index, cuts=cuts):
             set_range(sparse, axes, 'Pt', [low, high])
             apply_selections(sparse, axes, process.get('selections'), index, nPtBins)
             if name.startswith('Reco'):
@@ -266,7 +269,12 @@ def proj_mc_cent_diff(config, process, cutset, output):
     for index, (low, high) in enumerate(zip(config['ptbins'][:-1], config['ptbins'][1:])):
         label = bin_label(low, high)
         pt_directory = output.GetDirectory(label) or output.mkdir(label)
-        for name, sparse, axes in load_mc(config, process, index):
+        cuts = {
+            var: cutset[var]['max'][index]
+            for var in ('ScoreBkg', 'ScorePrompt', 'ScoreFD')
+            if cutset and var in cutset
+        }
+        for name, sparse, axes in load_mc(config, process, index, cuts=cuts):
             set_range(sparse, axes, 'Pt', [low, high])
             apply_selections(sparse, axes, process.get('selections'), index, nPtBins)
             if name.startswith('Reco'):

@@ -50,8 +50,32 @@ def _write_sparse(path, mode, destination, object_name, sparse):
         result.Close()
 
 
+def _record_selections(axes, sels, pt_bins=None):
+    """Return a flattened dict of non-trivial selections actually applied to ``axes``."""
+    from utils_thn import SCORE_CUT_AXES, extend_pt_selection, pack_selections
+
+    record = {}
+    n_pt = len(pt_bins) - 1 if pt_bins is not None else 1
+    if pt_bins is not None and 'Pt' in axes:
+        record['Pt'] = [float(x) for x in pt_bins]
+    for name, value in pack_selections(sels).items():
+        if name in SCORE_CUT_AXES:
+            axis_name = SCORE_CUT_AXES[name]
+            if axis_name in axes and value:
+                vals = [float(x) for x in extend_pt_selection(value, n_pt)]
+                if any(v < 1.0 for v in vals):
+                    record[axis_name] = vals
+        elif name == 'centrality' and 'Cent' in axes:
+            record['Cent'] = [float(value[0]), float(value[1])]
+        elif name == 'axis_ranges':
+            for var, limits in value.items():
+                if var in axes:
+                    record[var] = [float(limits[0]), float(limits[1])]
+    return record
+
+
 def process_file(config, input_cfg, filename, job_name, output_dir):
-    """Process one input ROOT file and return {job_file_path: max_sparse_nbins}."""
+    """Process one input ROOT file and return ``(produced_bins, target_meta)``."""
     import ROOT
     from utils_thn import (
         apply_selections,
@@ -65,6 +89,7 @@ def process_file(config, input_cfg, filename, job_name, output_dir):
     ROOT.TH1.AddDirectory(False)
 
     produced_bins = {}
+    target_meta = {}
     pt_bins = config['ptbins']
     n_pt_bins = len(pt_bins) - 1
     particle = config.get('Dmeson', 'Dzero')
@@ -81,11 +106,15 @@ def process_file(config, input_cfg, filename, job_name, output_dir):
 
                 # === DIY process for bulk sparses ============================================================
                 if name == 'Bulk':
-                    jobs_dir = output_dir / 'bulk' / spec.datatype / 'jobs'
+                    target = 'bulk'
+                    jobs_dir = output_dir / target / 'jobs'
                     jobs_dir.mkdir(parents=True, exist_ok=True)
                     out_path = jobs_dir / f'{job_name}.root'
                     with preserve_ranges(sparse):
                         apply_selections(sparse, axes, input_cfg.get('selections'), 0, n_pt_bins)
+                        target_meta.setdefault(target, {}).update(
+                            _record_selections(axes, input_cfg.get('selections'))
+                        )
 
                         # Derived entries are written in declaration order; the 2D
                         # MeanPtA-vs-MeanPtB joint uses the TH2 projection, the rest are
@@ -118,16 +147,20 @@ def process_file(config, input_cfg, filename, job_name, output_dir):
                 # ================================================================================================
 
                 # === generic process for all other sparses ===================================================
+                target = spec.datatype.lower()
                 dest_path, derived_axes = spec.derived[name]
                 dest_dir, obj_name = _split_root_path(dest_path)
                 missing = [var for var in derived_axes if var not in axes]
                 if missing:
                     raise ValueError(f'{name}: derived axes {missing} not resolved from sparse axes {sorted(axes)}')
                 kept_axes_arr = array('i', [axes[var] for var in derived_axes])
+                target_meta.setdefault(target, {}).update(
+                    _record_selections(axes, input_cfg.get('selections'), pt_bins=pt_bins)
+                )
 
                 for index, (low, high) in enumerate(zip(pt_bins[:-1], pt_bins[1:])):
                     folder = bin_label(low, high)
-                    jobs_dir = output_dir / folder / spec.datatype / 'jobs'
+                    jobs_dir = output_dir / target / folder / 'jobs'
                     jobs_dir.mkdir(parents=True, exist_ok=True)
                     out_path = jobs_dir / f'{job_name}.root'
 
@@ -155,7 +188,7 @@ def process_file(config, input_cfg, filename, job_name, output_dir):
     finally:
         ar_file.Close()
 
-    return produced_bins
+    return produced_bins, target_meta
 
 
 def process_file_job(args):
@@ -229,7 +262,7 @@ def _prepare_shards(groups, max_final_bins):
     dir_logs = {}
 
     for prep_dir, file_bins in groups.items():
-        folder = prep_dir.parent.name
+        folder = prep_dir.name
         dir_logs[prep_dir] = []
 
         # Remove stale merged shards from previous runs to prevent glob pollution
@@ -382,7 +415,7 @@ def merge_groups(
 ):
     """Merge per-directory job files into bin-bounded shards with auto-retry.
 
-    Execution structure (per prep_dir = <output>/<folder>/<DATA|MC>/):
+    Execution structure (per prep_dir = <output>/<target>/<folder>/ or <output>/<target>/):
       1. Prepare (_prepare_shards):
          - Remove stale outputs and write `files_to_hadd.txt`.
          - Pack jobs into shards whose summed non-zero bins <= `max_final_bins`.
