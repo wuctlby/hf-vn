@@ -1,7 +1,7 @@
 defaults: &defaults
   input: []
   outdir: "./res"
-  x_range: [0.06, 6.0]
+  x_range: [0.1, 6.0]
   eff_all_z: [0.0, 1.05]
   eff_all_y1d: [0.0, 1.2]
   eff_prim_z: [0.0, 1.05]
@@ -28,9 +28,11 @@ datasets:
       - "/home/wuct/MetaData/MC/PbPb/v0pT/test/AnalysisResults_25k4b.root"
     outdir: "/home/wuct/MetaData/MC/PbPb/v0pT/test/res/25k4b"
     eff_all_z: [0.0, 10]
+    eff_all_y1d: [0.0, 10]
 
   - <<: *defaults
     input:
       - "/home/wuct/MetaData/MC/PbPb/v0pT/test/AnalysisResults_26eff.root"
     outdir: "/home/wuct/MetaData/MC/PbPb/v0pT/test/res/26eff"
     eff_all_z: [0.0, 10]
+    eff_all_y1d: [0.0, 10]

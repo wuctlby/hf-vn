@@ -34,8 +34,8 @@ INPUT_HISTOGRAMS = {
     "evt": "hMcEventStatus",
 }
 
-PT_BINS = [0.0, 0.2, 1.0, 3.0, 6.0]
-BIN_WIDTHS = [0.02, 0.01, 0.05, 0.2]
+PT_BINS = [0.1, 0.2, 1.0, 3.0, 6.0]
+BIN_WIDTHS = [0.05, 0.01, 0.05, 0.2]
 BINNING = np.concatenate(
     [
         np.linspace(
@@ -47,6 +47,7 @@ BINNING = np.concatenate(
     ]
     + [[PT_BINS[-1]]]
 )
+print(f"Using {len(BINNING)-1} pT bins: {BINNING}")
 
 ETA_WIDTH = 0.1
 ETA_BINS = np.linspace(-0.8, 0.8, int(round(1.6 / ETA_WIDTH)) + 1)
@@ -103,6 +104,13 @@ def rebin_th2(h_src, x_edges, y_edges, name: str, tol: float = 1e-6):
             if vals[tx, ty] != 0.0 or err2[tx, ty] != 0.0:
                 h_dst.SetBinContent(tx + 1, ty + 1, float(vals[tx, ty]))
                 h_dst.SetBinError(tx + 1, ty + 1, float(np.sqrt(err2[tx, ty])))
+                # if any([vals[tx, ty] < 50]):
+                #     print(
+                #         f"[rebin_th2] Warning: low content in bin ({tx+1}, {ty+1}) of '{h_dst.GetName()}': "
+                #         f"content={vals[tx, ty]:.3g}, error={np.sqrt(err2[tx, ty]):.3g}"
+                #     )
+    h_dst.SetEntries(h_src.GetEntries())
+    h_dst.Sumw2()
 
     return h_dst
 
@@ -595,6 +603,38 @@ def plot_from_specs(plot_specs, outdir, stats=False):
         drawn.append((c, h_draw))
     return drawn
 
+def build_weights(hist):
+    nx, ny = hist.GetNbinsX(), hist.GetNbinsY()
+    hWeights = ROOT.TH2F(
+        f"{hist.GetName()}Weights",
+        f"Track weights w = 1 / {hist.GetName()};#it{{p}}_{{T}} (GeV/#it{{c}});#eta",
+        nx, hist.GetXaxis().GetXbins().GetArray(),
+        ny, hist.GetYaxis().GetXbins().GetArray(),
+    )
+    hWeights.SetDirectory(0)
+    hWeights.Sumw2()
+
+    nInvalid, nValid = 0, 0
+    for ix in range(1, nx + 1):
+        for iy in range(1, ny + 1):
+            eff = hist.GetBinContent(ix, iy)
+            err = hist.GetBinError(ix, iy)
+            if (eff > 0.0 and err >= 0.0):
+                weight = 1.0 / eff
+                weight_err = err / (eff * eff)
+                hWeights.SetBinContent(ix, iy, weight)
+                hWeights.SetBinError(ix, iy, weight_err)
+                nValid += 1
+            else:
+                hWeights.SetBinContent(ix, iy, 0.0)
+                hWeights.SetBinError(ix, iy, 0.0)
+                nInvalid += 1
+    hWeights.SetEntries(hist.GetEntries())
+    hWeights.Sumw2()
+    print(f"[build_weights] Built weights histogram '{hWeights.GetName()}' from '{hist.GetName()}'")
+    print(f"[build_weights] Number of invalid bins: {nInvalid}, valid bins: {nValid}")
+
+    return hWeights
 
 def main(config):
     cfg = config if isinstance(config, dict) else open_yaml(config)
@@ -910,9 +950,14 @@ def main(config):
 
     plot_from_specs(plot_specs_eff, outdir)
     plot_from_specs(plot_specs_raw, raw_png_dir, stats=True)
+    hWeights_all = build_weights(hEffAll)
+    hWeights_prim = build_weights(hEffPrim)
 
     with ROOT.TFile(str(outdir / "trk_eff_map.root"), "RECREATE") as f:
         f.cd()
+        hWeights_all.Write()
+        hWeights_prim.Write()
+
         for h in eff_maps:
             h.Write()
         for h in hists_1d:
