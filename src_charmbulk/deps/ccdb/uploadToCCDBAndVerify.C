@@ -1,108 +1,101 @@
-#include "CCDB/BasicCCDBManager.h"
 #include "CCDB/CcdbApi.h"
 
-#include <string>
+#include <cstdint>
+#include <iostream>
 #include <map>
+#include <memory>
+#include <string>
 
 #include "TFile.h"
 #include "TH2F.h"
 
-const std::string CCDB_PATH = "http://alice-ccdb.cern.ch";
-const std::string CCDB_TEST_PATH = "http://ccdb-test.cern.ch:8080";
+const std::string CCDB_PROD_URL = "http://alice-ccdb.cern.ch";
+const std::string CCDB_TEST_URL = "http://ccdb-test.cern.ch:8080";
 
-int uploadToCCDBAndVerify(
-    const std::string& inputFile, const std::string& objectPath, 
-    const std::string Url, const std::string& ccdbPath, int64_t SOR, int64_t EOR, 
-    const std::map<std::string, std::string>& metadata, int64_t marginMs = 10000)
+namespace {
+
+o2::ccdb::CcdbApi& getCcdbApi(bool testMode) {
+    static std::unique_ptr<o2::ccdb::CcdbApi> testApi, prodApi;
+    auto& slot = testMode ? testApi : prodApi;
+    if (!slot) {
+        slot = std::make_unique<o2::ccdb::CcdbApi>();
+        slot->init(testMode ? CCDB_TEST_URL : CCDB_PROD_URL);
+    }
+    return *slot;
+}
+
+} // namespace
+
+int uploadTrackWeightsToCCDB(
+    const std::string& inputFile,
+    const std::string& objectName,
+    const std::string& ccdbPath,
+    int64_t sor,
+    int64_t eor,
+    int firstRun,
+    int lastRun,
+    const std::string& dataset,
+    const std::string& sourceHist,
+    bool testMode = true,
+    int64_t marginMs = 10000)
 {
-    // Create a CCDB API instance
-    o2::ccdb::CcdbApi api;
-    api.init(Url);
-
-    // Create CCDB manager instance
-    o2::ccdb::BasicCCDBManager& ccdbManager = o2::ccdb::BasicCCDBManager::instance();
-
-    // Load the object from the input file
     std::unique_ptr<TFile> file(TFile::Open(inputFile.c_str(), "READ"));
     if (!file || file->IsZombie()) {
         std::cerr << "Error: Could not open input file: " << inputFile << std::endl;
-        return 1; // Return an error code
-    }
-    std::unique_ptr<TH2F> hWeights(file->Get<TH2F>(objectPath.c_str()));
-    if (!hWeights) {
-        std::cerr << "Error: Could not find object '" << objectPath << "' in file: " << inputFile << std::endl;
-        return 1; // Return an error code
+        return 1;
     }
 
-    // Upload the object to CCDB
-    int64_t validFrom = SOR - marginMs;
-    int64_t validUntil = EOR + marginMs;
-
-    const int isUploaded = api.storeAsTFileAny(hWeights.get(), objectPath, metadata, validFrom, validUntil);
-    if (isUploaded != 0) {
-        std::cerr << "Error: Failed to upload object to CCDB. Error code: " << isUploaded << std::endl;
-        return isUploaded; // Return an error code
+    TH2F* raw = file->Get<TH2F>(objectName.c_str());
+    if (!raw) {
+        std::cerr << "Error: Missing TH2F '" << objectName << "' in " << inputFile << std::endl;
+        return 1;
     }
-    std::cout << "Successfully uploaded object '" << objectPath << "' to CCDB with validity [" << validFrom << ", " << validUntil << "]" << std::endl;
+    raw->SetDirectory(nullptr);
+    std::unique_ptr<TH2F> hWeights(raw);
 
-    // Verify the upload by retrieving the object from CCDB
+    const int64_t validFrom = sor - marginMs;
+    const int64_t validUntil = eor + marginMs;
+    const std::string runRange = std::to_string(firstRun) + "-" + std::to_string(lastRun);
+    std::map<std::string, std::string> metadata{
+        {"runRange", runRange},
+        {"dataset", dataset},
+        {"sourceHist", sourceHist},
+        {"weightsDef", "inv_eff"}
+    };
+    if (firstRun == lastRun) {
+        metadata["runNumber"] = std::to_string(firstRun);
+    }
+
+    o2::ccdb::CcdbApi& api = getCcdbApi(testMode);
+    const int rc = api.storeAsTFileAny(
+        hWeights.get(),
+        ccdbPath,
+        metadata,
+        static_cast<long>(validFrom),
+        static_cast<long>(validUntil));
+    if (rc != 0) {
+        std::cerr << "Error: Failed to upload '" << ccdbPath << "' ("
+                  << (testMode ? "TEST" : "PROD") << ", rc=" << rc << ")" << std::endl;
+        return rc;
+    }
+
     const int64_t midTs = validFrom + (validUntil - validFrom) / 2;
-    std::map<std::string, std::string> emptyMetadata; // Empty metadata for retrieval
-    std::unique_ptr<TH2F> hCheck(api.retrieveFromTFileAny<TH2F>(ccdbPath, emptyMetadata, midTs));
-    if (!hCheck) {
-        std::cerr << "Error: Verification of uploaded object failed. Could not retrieve object from CCDB." << std::endl;
-        return 1; // Return an error code
+    std::map<std::string, std::string> empty;
+    TH2F* rawCheck = api.retrieveFromTFileAny<TH2F>(ccdbPath, empty, static_cast<long>(midTs));
+    if (!rawCheck) {
+        std::cerr << "Error: Read-back verification failed for '" << ccdbPath
+                  << "' at ts=" << midTs << std::endl;
+        return 1;
     }
+    rawCheck->SetDirectory(nullptr);
+    std::unique_ptr<TH2F> hCheck(rawCheck);
 
-    // Do what was done in the task to verify the object
-    const int nx = hCheck->GetXaxis()->FindFixBin(1.0);
-    const int ny = hCheck->GetYaxis()->FindFixBin(0.0);
-    std::cout << "Verification: Retrieved object " << hCheck->GetName() 
-              << " (" << hCheck->GetNbinsX() << "x" << hCheck->GetNbinsY() << ")"
-              << " | sample w(pT=1.0, eta=0.0) = " << hCheck->GetBinContent(nx, ny) 
-              << " ± " << hCheck->GetBinError(nx, ny) << std::endl;
-
-    return 0; // Success
-}
-
-int uploadTrackWeightsToCCDB(
-    const std::string& inputFile, const std::string& objectPath,
-    const std::string& ccdbPath, int64_t SOR, int64_t EOR, 
-    const int runNumber, const std::string& dataset, 
-    const std::string& sourceHist,
-    const bool testMode = true)
-{
-    // Create a map for the metadata
-    std::map<std::string, std::string> metadata{
-        {"runNumber", std::to_string(runNumber)},
-        {"dataset", dataset},
-        {"sourceHist", sourceHist},
-        {"weightsDef", "inv_eff"}
-    };
-
-    return uploadToCCDBAndVerify(
-        inputFile, objectPath, 
-        testMode ? CCDB_TEST_PATH : CCDB_PATH, ccdbPath, 
-        SOR, EOR, metadata);
-}
-
-int uploadPeriodWeightsToCCDB(
-    const std::string& inputFile, const std::string& objectPath,
-    const std::string& ccdbPath, int64_t SOR, int64_t EOR, 
-    const int firstRun, const int lastRun,
-    const std::string& dataset, const std::string& sourceHist,
-    const bool testMode = true)
-{
-    // Create a map for the metadata
-    std::map<std::string, std::string> metadata{
-        {"runRange", std::to_string(firstRun) + "-" + std::to_string(lastRun)},
-        {"dataset", dataset},
-        {"sourceHist", sourceHist},
-        {"weightsDef", "inv_eff"}
-    };
-
-    return uploadToCCDBAndVerify(
-        inputFile, objectPath, 
-        testMode ? CCDB_TEST_PATH : CCDB_PATH, ccdbPath, 
-        SOR, EOR, metadata);
+    const int bx = hCheck->GetXaxis()->FindFixBin(1.0);
+    const int by = hCheck->GetYaxis()->FindFixBin(0.0);
+    std::cout << "Verified [" << (testMode ? "TEST" : "PROD") << "] '" << ccdbPath
+              << "' (" << hCheck->GetNbinsX() << "x" << hCheck->GetNbinsY()
+              << ", runRange=" << runRange << ") | w(pT=1.0, eta=0.0) = "
+              << hCheck->GetBinContent(bx, by) << " +/- " << hCheck->GetBinError(bx, by)
+              << std::endl;
+    return 0;
 }

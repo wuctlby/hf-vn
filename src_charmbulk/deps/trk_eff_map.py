@@ -1,15 +1,18 @@
 """Build charm-bulk track weights from the seven matched-event MC histograms."""
 import argparse
 import math
+import os
 import sys
 from pathlib import Path
 
-import numpy as np
 import ROOT
+import numpy as np
+import yaml
 
 sys.path.append(str(Path(__file__).resolve().parents[1]))
 from utils_common import open_yaml
 from utils_list import list_files
+from utils_log import logger
 
 ROOT.gROOT.SetBatch(True)
 ROOT.TH1.AddDirectory(False)
@@ -47,9 +50,9 @@ BINNING = np.concatenate(
     ]
     + [[PT_BINS[-1]]]
 )
-print(f"Using {len(BINNING)-1} pT bins: {BINNING}")
+# print(f"Using {len(BINNING)-1} pT bins: {BINNING}")
 
-ETA_WIDTH = 0.1
+ETA_WIDTH = 0.05
 ETA_BINS = np.linspace(-0.8, 0.8, int(round(1.6 / ETA_WIDTH)) + 1)
 
 
@@ -110,7 +113,6 @@ def rebin_th2(h_src, x_edges, y_edges, name: str, tol: float = 1e-6):
                 #         f"content={vals[tx, ty]:.3g}, error={np.sqrt(err2[tx, ty]):.3g}"
                 #     )
     h_dst.SetEntries(h_src.GetEntries())
-    h_dst.Sumw2()
 
     return h_dst
 
@@ -605,11 +607,14 @@ def plot_from_specs(plot_specs, outdir, stats=False):
 
 def build_weights(hist):
     nx, ny = hist.GetNbinsX(), hist.GetNbinsY()
+    xax, yax = hist.GetXaxis(), hist.GetYaxis()
+    x_edges = np.array([xax.GetBinLowEdge(i) for i in range(1, nx + 2)], dtype=np.float64)
+    y_edges = np.array([yax.GetBinLowEdge(i) for i in range(1, ny + 2)], dtype=np.float64)
     hWeights = ROOT.TH2F(
         f"{hist.GetName()}Weights",
         f"Track weights w = 1 / {hist.GetName()};#it{{p}}_{{T}} (GeV/#it{{c}});#eta",
-        nx, hist.GetXaxis().GetXbins().GetArray(),
-        ny, hist.GetYaxis().GetXbins().GetArray(),
+        nx, x_edges,
+        ny, y_edges,
     )
     hWeights.SetDirectory(0)
     hWeights.Sumw2()
@@ -619,34 +624,41 @@ def build_weights(hist):
         for iy in range(1, ny + 1):
             eff = hist.GetBinContent(ix, iy)
             err = hist.GetBinError(ix, iy)
-            if (eff > 0.0 and err >= 0.0):
+            if math.isfinite(eff) and math.isfinite(err) and eff > 0.0 and err > 0.0:
                 weight = 1.0 / eff
                 weight_err = err / (eff * eff)
-                hWeights.SetBinContent(ix, iy, weight)
-                hWeights.SetBinError(ix, iy, weight_err)
-                nValid += 1
-            else:
-                hWeights.SetBinContent(ix, iy, 0.0)
-                hWeights.SetBinError(ix, iy, 0.0)
-                nInvalid += 1
+                if math.isfinite(weight) and math.isfinite(weight_err) and weight > 0.0 and weight_err > 0.0:
+                    hWeights.SetBinContent(ix, iy, weight)
+                    hWeights.SetBinError(ix, iy, weight_err)
+                    nValid += 1
+                    continue
+            hWeights.SetBinContent(ix, iy, 0.0)
+            hWeights.SetBinError(ix, iy, 0.0)
+            nInvalid += 1
     hWeights.SetEntries(hist.GetEntries())
-    hWeights.Sumw2()
-    print(f"[build_weights] Built weights histogram '{hWeights.GetName()}' from '{hist.GetName()}'")
-    print(f"[build_weights] Number of invalid bins: {nInvalid}, valid bins: {nValid}")
+    logger.info(
+        "[build_weights] Built '%s' from '%s': valid=%d, invalid=%d %s",
+        hWeights.GetName(), hist.GetName(), nValid, nInvalid, str(RUN_NUM) if "RUN_NUM" in globals() else ""
+    )
 
     return hWeights
 
-def main(config):
-    cfg = config if isinstance(config, dict) else open_yaml(config)
-    inputs = list_files(cfg["input"], suffix=".root")
-    outdir = Path(cfg["outdir"])
+
+def compute_eff_map(inputs: list[str], outdir: Path, cfg: dict) -> Path:
+    """Compute efficiency and 1/eff weight histograms and write trk_eff_map.root."""
+    outdir = Path(outdir)
     x_range = tuple(cfg.get("x_range", (0.06, 6.0)))
+    do_plots = bool(cfg.get("plots", True))
 
     hGens, hRecs = {}, {}
     for input_file in inputs:
-        with ROOT.TFile(str(input_file), "READ") as f:
+        with ROOT.TFile.Open(str(input_file), "READ") as f:
+            if not f or f.IsZombie():
+                raise OSError(f"Failed to open input ROOT file: {input_file}")
             for val in INPUT_HISTOGRAMS["gen"]:
                 h = f.Get(f"{TASK}/{val}")
+                if not h:
+                    raise KeyError(f"Missing '{TASK}/{val}' in {input_file}")
                 h.SetDirectory(0)
                 if val not in hGens:
                     hGens[val] = h
@@ -655,6 +667,8 @@ def main(config):
 
             for val in INPUT_HISTOGRAMS["rec"]:
                 h = f.Get(f"{TASK}/{val}")
+                if not h:
+                    raise KeyError(f"Missing '{TASK}/{val}' in {input_file}")
                 h.SetDirectory(0)
                 if val not in hRecs:
                     hRecs[val] = h
@@ -730,7 +744,7 @@ def main(config):
             titles=(
                 "Rec. all tracks (#it{p}_{T}^{rec})",
                 "Gen. primary tracks (#it{p}_{T}^{gen})",
-                "EEfficiency (rec. all / gen. prim.)",
+                "Efficiency (rec. all / gen. prim.)",
             ),
             z_title="Efficiency",
             z_range=tuple(cfg.get("eff_all_z", (0.0, 1.05))),
@@ -738,8 +752,8 @@ def main(config):
             y_title_1d="Efficiency",
             y_range_1d=tuple(cfg.get("eff_all_y1d", (0.0, 1.2))),
             titles_1d=(
-                "EEfficiency (rec. all / gen. prim.) vs #it{p}_{T}",
-                "EEfficiency (rec. all / gen. prim.) vs #eta",
+                "Efficiency (rec. all / gen. prim.) vs #it{p}_{T}",
+                "Efficiency (rec. all / gen. prim.) vs #eta",
             ),
             ref_line=1.0,
             symmetric_ref=False,
@@ -929,31 +943,31 @@ def main(config):
         spec["h_eta"] = h_eta
         hists_1d.extend([h_pt, h_eta])
 
-    # PLOT ==================================================
+    # PLOT & SAVE ===========================================
     outdir.mkdir(parents=True, exist_ok=True)
-    raw_png_dir = outdir / "raw"
-    summary_png_dir = outdir / "summary"
-
     eff_maps = [spec["h_2d"] for spec in ratio_specs]
     raw_hists = [*hGens.values(), *hRecs.values()]
-    max_z_raw = max([1.01] + [h.GetMaximum() for h in raw_hists])
 
-    plot_specs_eff = [
-        (spec["h_2d"], opt, False, x_range, spec["z_range"])
-        for spec in ratio_specs
-        for opt in ("COLZ", "SURF2 FB")
-    ]
-    plot_specs_raw = [
-        (h, "COLZ", True, x_range, (1.0, max_z_raw))
-        for h in raw_hists
-    ]
+    if do_plots:
+        raw_png_dir = outdir / "raw"
+        max_z_raw = max([1.01] + [h.GetMaximum() for h in raw_hists])
+        plot_specs_eff = [
+            (spec["h_2d"], opt, False, x_range, spec["z_range"])
+            for spec in ratio_specs
+            for opt in ("COLZ", "SURF2 FB")
+        ]
+        plot_specs_raw = [
+            (h, "COLZ", True, x_range, (1.0, max_z_raw))
+            for h in raw_hists
+        ]
+        plot_from_specs(plot_specs_eff, outdir)
+        plot_from_specs(plot_specs_raw, raw_png_dir, stats=True)
 
-    plot_from_specs(plot_specs_eff, outdir)
-    plot_from_specs(plot_specs_raw, raw_png_dir, stats=True)
     hWeights_all = build_weights(hEffAll)
     hWeights_prim = build_weights(hEffPrim)
 
-    with ROOT.TFile(str(outdir / "trk_eff_map.root"), "RECREATE") as f:
+    root_out = outdir / "trk_eff_map.root"
+    with ROOT.TFile(str(root_out), "RECREATE") as f:
         f.cd()
         hWeights_all.Write()
         hWeights_prim.Write()
@@ -968,46 +982,180 @@ def main(config):
         for h in raw_hists:
             h.Write()
 
-        d_summary = f.mkdir("summary")
-        for spec in ratio_specs:
-            tag = spec["tag"]
-            c_sum = draw_eff_summary(
-                spec["h_num"],
-                spec["h_den"],
-                spec["h_2d"],
-                summary_png_dir / f"trk_{tag}_summary.png",
-                canvas_name=f"c_trk_{tag}_summary",
-                x_range=x_range,
-                eff_range=spec["z_range"],
-                panel_titles=spec["titles"],
-                eff_z_title=spec["z_title"],
-            )
-            d_summary.cd()
-            c_sum.Write()
+        if do_plots:
+            summary_png_dir = outdir / "summary"
+            d_summary = f.mkdir("summary")
+            for spec in ratio_specs:
+                tag = spec["tag"]
+                c_sum = draw_eff_summary(
+                    spec["h_num"],
+                    spec["h_den"],
+                    spec["h_2d"],
+                    summary_png_dir / f"trk_{tag}_summary.png",
+                    canvas_name=f"c_trk_{tag}_summary",
+                    x_range=x_range,
+                    eff_range=spec["z_range"],
+                    panel_titles=spec["titles"],
+                    eff_z_title=spec["z_title"],
+                )
+                d_summary.cd()
+                c_sum.Write()
 
-            c_1d = draw_ratio_1d(
-                spec["h_pt"],
-                spec["h_eta"],
-                summary_png_dir / f"trk_{tag}_1d.png",
-                canvas_name=f"c_trk_{tag}_1d",
-                x_range=x_range,
-                y_range=spec.get("y_range_1d", None),
-                pt_symbol=spec["pt_symbol"],
-                y_title=spec["y_title_1d"],
-                titles=spec["titles_1d"],
-                ref_line=spec["ref_line"],
-                symmetric_ref=spec["symmetric_ref"],
-                extra_note=spec.get("extra_note", ""),
-                formula=spec.get("formula"),
+                c_1d = draw_ratio_1d(
+                    spec["h_pt"],
+                    spec["h_eta"],
+                    summary_png_dir / f"trk_{tag}_1d.png",
+                    canvas_name=f"c_trk_{tag}_1d",
+                    x_range=x_range,
+                    y_range=spec.get("y_range_1d", None),
+                    pt_symbol=spec["pt_symbol"],
+                    y_title=spec["y_title_1d"],
+                    titles=spec["titles_1d"],
+                    ref_line=spec["ref_line"],
+                    symmetric_ref=spec["symmetric_ref"],
+                    extra_note=spec.get("extra_note", ""),
+                    formula=spec.get("formula"),
+                )
+                d_summary.cd()
+                c_1d.Write()
+
+    return root_out
+
+
+def main(config):
+    cfg = open_yaml(config)
+    outdir = Path(cfg["outdir"])
+    mode = cfg.get("mode", "all")
+    runs = cfg.get("runs") or []
+
+    if mode == "all" and not runs:
+        merged = list_files(cfg["input"], suffix=".root")
+        return compute_eff_map(merged, outdir, cfg)
+
+    if mode == "group":
+        if not isinstance(runs, list) or not all(isinstance(g, list) and g for g in runs):
+            raise ValueError("[mode=group] 'runs' must be a non-empty list of non-empty run lists")
+        groups = [[int(r) for r in g] for g in runs]
+        config_runs = [r for g in groups for r in g]
+    else:
+        config_runs = [int(r) for r in runs]
+
+    seen: set[int] = set()
+    dups: list[int] = []
+    for r in config_runs:
+        if r in seen and r not in dups:
+            dups.append(r)
+        seen.add(r)
+    if dups:
+        raise ValueError(f"[mode={mode}] Duplicate runs in 'runs': {dups}")
+
+    B = set(config_runs)
+    skip_runs = {int(r) for r in (cfg.get("skip_runs") or [])}
+    input_dirs = [Path(p) for p in ([cfg["input"]] if isinstance(cfg["input"], str) else cfg["input"])]
+    if not input_dirs:
+        raise ValueError(f"[mode={mode}] 'input' must be non-empty")
+    for d in input_dirs:
+        if not d.is_dir():
+            raise FileNotFoundError(f"Input directory not found: {d}")
+
+    seen_dir_runs: set[int] = set()
+    raw_files: dict[int, list[str]] = {}
+    for d in input_dirs:
+        for p in sorted(d.iterdir()):
+            if p.is_dir() and p.name.isascii() and p.name.isdigit():
+                r = int(p.name)
+                seen_dir_runs.add(r)
+                raw_files.setdefault(r, []).extend(str(f) for f in p.rglob("AnalysisResults*.root"))
+
+    disk_files: dict[int, list[str]] = {}
+    for r in sorted(seen_dir_runs):
+        r_files = sorted(set(raw_files[r]))
+        if r_files:
+            disk_files[r] = r_files
+        else:
+            logger.warning("[mode=%s] Empty run directory (no AnalysisResults*.root): %d", mode, r)
+    A = set(disk_files.keys())
+
+    if B & skip_runs:
+        logger.warning(
+            "[mode=%s] Runs in both 'runs' and 'skip_runs' ('runs' takes priority, kept): %s",
+            mode,
+            sorted(B & skip_runs),
+        )
+    extra_in_input = sorted(A - B)
+    skipped_runs = [r for r in extra_in_input if r in skip_runs]
+    unexpected_runs = [r for r in extra_in_input if r not in skip_runs]
+    if skipped_runs:
+        logger.info("[mode=%s] Skipping %d input runs listed in skip_runs: %s", mode, len(skipped_runs), skipped_runs)
+    if unexpected_runs:
+        raise ValueError(
+            f"[mode={mode}] {len(unexpected_runs)} runs under input path not in config 'runs' "
+            f"(add to 'runs' or 'skip_runs'): {unexpected_runs}"
+        )
+
+    entries = []
+    if mode == "all":
+        missing = [r for r in config_runs if r not in disk_files]
+        merged = [f for r in config_runs for f in disk_files.get(r, ())]
+        if missing:
+            logger.warning("[mode=all] Missing MC runs (in config 'runs' not under input path): %s", missing)
+        if not merged:
+            raise ValueError("[mode=all] No valid input ROOT files found for configured runs")
+        compute_eff_map(merged, outdir, cfg)
+        entries.append({"key": "all", "runs": list(config_runs), "missing_mc_runs": missing, "file": "trk_eff_map.root"})
+
+    elif mode == "group":
+        for i, g_runs in enumerate(groups):
+            key = f"group_{i + 1}"
+            missing = [r for r in g_runs if r not in disk_files]
+            merged = [f for r in g_runs for f in disk_files.get(r, ())]
+            if missing:
+                logger.warning("[mode=group, %s] Missing MC runs: %s", key, missing)
+            if not merged:
+                raise ValueError(f"[mode=group, {key}] No valid input ROOT files found for group runs")
+            compute_eff_map(merged, outdir / key, cfg)
+            entries.append({"key": key, "runs": list(g_runs), "missing_mc_runs": missing, "file": f"{key}/trk_eff_map.root"})
+
+    elif mode == "run_by_run":
+        missing_all = [r for r in config_runs if r not in disk_files]
+        if missing_all:
+            logger.warning(
+                "[mode=run_by_run] Skipping %d missing MC runs (in config 'runs' not under input path): %s",
+                len(missing_all),
+                missing_all,
             )
-            d_summary.cd()
-            c_1d.Write()
+        for r in config_runs:
+            if r not in disk_files:
+                continue
+            global RUN_NUM
+            RUN_NUM = r
+            compute_eff_map(disk_files[r], outdir / str(r), cfg)
+            entries.append({"key": str(r), "runs": [r], "missing_mc_runs": [], "file": f"{r}/trk_eff_map.root"})
+        if not entries:
+            raise ValueError("[mode=run_by_run] No valid input ROOT files found for any configured run")
+
+    manifest_path = outdir / "manifest.yaml"
+    outdir.mkdir(parents=True, exist_ok=True)
+    with open(manifest_path, "w", encoding="utf-8") as f:
+        yaml.safe_dump(
+            {
+                "dataset": cfg.get("dataset", ""),
+                "mode": mode,
+                "skipped_runs": skipped_runs,
+                "missing_mc_runs": sorted(B - A),
+                "entries": entries,
+            },
+            f,
+            sort_keys=False,
+        )
+    logger.info("Wrote manifest: %s (%d entries)", manifest_path, len(entries))
+    return manifest_path
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Arguments")
     parser.add_argument("config", type=str, nargs="?", default="config_trk_eff_map.yaml", help="configuration file")
     args = parser.parse_args()
-    datasets = open_yaml(args.config).get("datasets", [])
-    for ds in datasets:
-        main(ds)
+    for ds in open_yaml(args.config).get("datasets", []):
+        if ds.get("enabled", True):
+            main(ds)
