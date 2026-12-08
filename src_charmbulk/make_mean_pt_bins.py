@@ -5,9 +5,10 @@ and derives TAxis-aligned equal-statistics edges for all sources (sym, a_side, b
 -> mean_pt_bins/edges.yml + mean_pt_bins_<source>.png + mean_pt_bins_compare.png.
 """
 import argparse
+import multiprocessing as mp
 import os
+import tempfile
 from pathlib import Path
-from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import numpy as np
 import ROOT
@@ -25,9 +26,6 @@ ROOT.gROOT.SetBatch(True)
 ROOT.TH1.AddDirectory(False)
 ROOT.EnableThreadSafety()
 N_CPUS = os.cpu_count() or 1
-
-import multiprocessing as mp
-import tempfile
 
 
 def _sum_bulk_chunk(args):
@@ -151,6 +149,7 @@ def make_mean_pt_bins(config, workers=1, outdir=None):
     # === Build the CDF from 2D Bulk/hMeanPtAxB ===================================================
     workers = max(workers, N_CPUS // 2 + N_CPUS // 4)
     files = preprocessed_files(config, 'bulk')
+
     # def _load_file(path):
     #     with ROOT.TFile.Open(str(path), 'READ') as f:
     #         h = f.Get('Bulk/hMeanPtAxB')
@@ -184,7 +183,7 @@ def make_mean_pt_bins(config, workers=1, outdir=None):
     #     finally:
     #         if h is not None:
     #             h.Delete()
-    
+
     def _load_file(path, obj_path='Bulk/hMeanPtAxB'):
         with ROOT.TFile.Open(str(path), 'READ') as f:
             h = f.Get(obj_path)
