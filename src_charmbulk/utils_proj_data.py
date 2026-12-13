@@ -135,6 +135,16 @@ def proj_data_charmbulk(config, process, cutset, output):
     _, opposite, quantile = _mean_pt_axes(config)
     scenarios, rel_dirs = [], []
     for side_index, side in enumerate(SIDES):
+        proj_vars = {
+            'hMassData': 'Mass',
+            'hPtData': 'Pt',
+            'hMeanPtOpposite': opposite[side_index],
+        }
+        rel_dirs.append(side)
+        scenarios.append({
+            'sels': {'Eta': side_ranges[side_index]},
+            'proj_vars': proj_vars,
+        })
         for mean_low, mean_high in zip(mean_edges[:-1], mean_edges[1:]):
             rel_dirs.append(f'{side}/{bin_label(mean_low, mean_high, 100)}')
             scenarios.append({
@@ -142,11 +152,7 @@ def proj_data_charmbulk(config, process, cutset, output):
                     'Eta': side_ranges[side_index],
                     quantile[side_index]: [mean_low, mean_high],
                 },
-                'proj_vars': {
-                    'hMassData': 'Mass',
-                    'hPtData': 'Pt',
-                    'hMeanPtOpposite': opposite[side_index],
-                },
+                'proj_vars': proj_vars,
             })
 
     for i_pt, (low, high) in enumerate(zip(config['ptbins'][:-1], config['ptbins'][1:])):

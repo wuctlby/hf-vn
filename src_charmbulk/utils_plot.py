@@ -326,6 +326,7 @@ def write_fit_plots(fitter, mass_pages, residual_pages, particle, low, high, sel
         signif, signif_err = values['hSignificance']
         sob, sob_err = values['hSoverB']
         chi2, ndf = values['hChi2'][0], values['hNdf'][0]
+        red_chi2 = values['hRedChi2'][0] if 'hRedChi2' in values else (chi2 / ndf if ndf > 0 else float('nan'))
     else:
         mass, mass_error = fitter.get_mass(0)
         sigma, sigma_error = fitter.get_sigma(0)
@@ -333,12 +334,14 @@ def write_fit_plots(fitter, mass_pages, residual_pages, particle, low, high, sel
         signif, signif_err = fitter.get_significance(0, nsigma=3.)
         sob, sob_err = fitter.get_signal_over_background(0, nsigma=3.)
         chi2, ndf = fitter.get_chi2(), fitter.get_ndf()
+        red_chi2 = chi2 / ndf if ndf > 0 else float('nan')
 
+    chi2_line = rf"$\chi^2/\mathrm{{ndf}} = {chi2:.1f}/{ndf:.0f} = {red_chi2:.2f}$"
     info = (
         rf"$\mu = {1000 * mass:.1f} \pm {1000 * mass_error:.1f}$ MeV/$c^2$" "\n"
         rf"$\sigma = {1000 * sigma:.1f} \pm {1000 * sigma_error:.1f}$ MeV/$c^2$" "\n"
         rf"$S = {signal:.0f} \pm {signal_error:.0f}$" "\n"
-        rf"$\chi^2/\mathrm{{ndf}} = {chi2:.1f}/{ndf:.0f}$" "\n"
+        f"{chi2_line}\n"
         rf"$S/B(3\sigma) = {sob:.2f} \pm {sob_err:.2f}$" "\n"
         rf"Signif.$(3\sigma) = {signif:.1f} \pm {signif_err:.1f}$"
     )
@@ -348,8 +351,7 @@ def write_fit_plots(fitter, mass_pages, residual_pages, particle, low, high, sel
         legend_loc="upper right", extra_info_loc=["lower right", "upper left"],
         extra_info_massnsigma=3, axis_title=mass_label,
     )
-    axis.text(0.04, 0.97, title, transform=axis.transAxes, ha="left", va="top", fontsize=16)
-    axis.text(0.04, 0.92, info, transform=axis.transAxes, ha="left", va="top", fontsize=16)
+    axis.text(0.04, 0.97, f"{title}\n{info}", transform=axis.transAxes, ha="left", va="top", fontsize=14)
     figure.tight_layout()
     mass_pages.savefig(figure)
     plt.close(figure)
@@ -357,7 +359,7 @@ def write_fit_plots(fitter, mass_pages, residual_pages, particle, low, high, sel
     with warnings.catch_warnings():
         warnings.filterwarnings('ignore', message='.*tuple.*')
         figure, axis = fitter.plot_raw_residuals(figsize=(10, 8), style="ATLAS")
-    axis.text(0.04, 0.97, title, transform=axis.transAxes, ha="left", va="top", fontsize=16)
+    axis.text(0.04, 0.97, f"{title}\n{chi2_line}", transform=axis.transAxes, ha="left", va="top", fontsize=14)
     figure.tight_layout()
     residual_pages.savefig(figure)
     plt.close(figure)

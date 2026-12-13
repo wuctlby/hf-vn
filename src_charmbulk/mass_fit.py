@@ -13,11 +13,13 @@ The binned fit core lives in ``utils_mass_fit.fitter_core_histo`` (flarefly, no
 wrapper).  The master only resolves the layout and loops:
 
   regular     pt_XX_YY/hMassData                      (one call)
-  charm_bulk  pt_XX_YY/<side>/<mean_label>/hMassData  (one call per side x range)
+  charm_bulk  pt_XX_YY/<side>/<mean_label>/hMassData  (one call per side x range;
+              prefit uses side-inclusive pt_XX_YY/<side>/hMassData)
 
 Sigma handling (see resolve_sigma):
 
-  --prefit-sigma       fit cutset 00 with free widths, write sigma_00.root.
+  --prefit-sigma       fit cutset 00 with free widths, write sigma_00.root
+                       (sigma/<side>/sigma_00.root for charm_bulk).
   SigmaSource: file    read widths from the sigma reference (cutset 0); FixSigma
                        decides fixed/free.
   SigmaSource: config  use the Sigma values listed in fitConfig; FixSigma decides fixed/free.
@@ -59,7 +61,7 @@ matplotlib.use('Agg')
 from matplotlib.backends.backend_pdf import PdfPages
 
 from utils_common import bin_label, mean_pt_bins, run_directory, open_yaml
-from utils_label import PARTICLE_MASSES, charm_bulk_label, SIDES
+from utils_label import PARTICLE_MASSES, SIDE_LABELS, charm_bulk_label, SIDES
 from utils_log import elapsed, logger
 from utils_mass_fit import fitter_core_histo
 from utils_plot import write_fit_plots
@@ -120,7 +122,7 @@ def load_mean_reference(reference, pt_edges):
 def resolve_sigma_file(settings, run, default, **template):
     """Resolve the sigma reference path for ``SigmaSource: file``.
 
-    Uses ``SigmaFile`` (a template formatted with ``template``, e.g. side/mean_label
+    Uses ``SigmaFile`` (a template formatted with ``template``, e.g. ``side``
     for charm-bulk) when given, otherwise the layout-specific ``default``.
     """
     if settings.get('SigmaFile'):
@@ -358,7 +360,9 @@ def run_fit(output_file, projection, ptbins, mass_paths, parameters, selection_l
                     continue
                 out_pdf = src_pdf.parent / 'all_pt_bins' / src_pdf.name
                 out_png = str(out_pdf.with_suffix('.png')) if save_png else None
-                collage_pdf_pages_to_single(src_pdf, str(out_pdf), output_png=out_png, render_zoom=zoom)
+                collage_pdf_pages_to_single(
+                    src_pdf, str(out_pdf), output_png=out_png, cols=min(4, n_pt_bins), render_zoom=zoom
+                )
         except Exception as error:
             logger.warning('PDF collage failed: %s', error)
 
@@ -462,54 +466,67 @@ def fitter_master(config, projection, *, model='regular', prefit_sigma=False, wo
         return outputs
 
     elif model == 'charm_bulk':
-        mean_edges = mean_pt_bins(config)
         refl_enabled = settings.get('reflection', {}).get('enabled', False)
         mc_projection = projection.parents[1] / 'proj_mc' / projection.name if refl_enabled else None
         refl_model = settings.get('reflection', {}).get('model', 'doublegaus') if refl_enabled else None
         mass_ranges = get_pt_dependent_param(settings.get('MassFitRanges', [1.72, 2.02]),
-                                    len(pt_edges) - 1, pair=True)
-        n_mean_bins = len(mean_edges) - 1
-        selected_mean_bins = select_indices(n_mean_bins, plot_cfg['mean_bins']) if plot_cfg['enabled'] else set()
-        total = len(SIDES) * n_mean_bins
+                                             len(pt_edges) - 1, pair=True)
+        refl_cfg = ({
+            'mc_projection': mc_projection,
+            'model': refl_model,
+            'mass_ranges': mass_ranges,
+        } if (mc_projection is not None and refl_enabled) else None)
 
         tasks = []
-        for side in SIDES:
-            for mean_idx, (low, high) in enumerate(zip(mean_edges[:-1], mean_edges[1:])):
-                label = bin_label(low, high, 100)
-                if prefit_sigma:
-                    output_file = run / 'sigma' / side / label / 'sigma_00.root'
-                else:
-                    output_file = run / 'raw_yields' / side / label / ('raw_yields_' + projection.name.removeprefix('proj_'))
-
-                sigma_file = (None if prefit_sigma
-                              else resolve_sigma_file(settings, run, run / 'sigma' / side / label / 'sigma_00.root',
-                                                      side=side, mean_label=label))
-                widths, fix_sigma = resolve_sigma(settings, pt_edges, prefit_sigma=prefit_sigma, sigma_file=sigma_file)
-                means = load_mean_reference(sigma_file, pt_edges) if use_file_ref else None
-
-                mass_paths = [f'{bin_label(pt_low, pt_high)}/{side}/{label}/hMassData'
+        if prefit_sigma:
+            widths, fix_sigma = resolve_sigma(settings, pt_edges, prefit_sigma=True, sigma_file=None)
+            for side in SIDES:
+                output_file = run / 'sigma' / side / 'sigma_00.root'
+                mass_paths = [f'{bin_label(pt_low, pt_high)}/{side}/hMassData'
                               for pt_low, pt_high in zip(pt_edges[:-1], pt_edges[1:])]
                 parameters = build_parameters(settings, pt_edges, particle,
-                                              sigmas=widths, fix_sigma=fix_sigma, means=means)
-                refl_cfg = ({
-                    'mc_projection': mc_projection,
-                    'model': refl_model,
-                    'mass_ranges': mass_ranges,
-                } if (mc_projection is not None and refl_enabled) else None)
-
+                                              sigmas=widths, fix_sigma=fix_sigma, means=None)
                 tasks.append({
-                    'label': f'{side}/{label}',
+                    'label': side,
                     'side': side,
                     'output_file': output_file,
                     'projection': projection,
                     'pt_edges': pt_edges,
                     'mass_paths': mass_paths,
                     'parameters': parameters,
-                    'selection_label': charm_bulk_label(side, low, high),
-                    'plot_cfg': {**plot_cfg, 'enabled': mean_idx in selected_mean_bins},
+                    'selection_label': SIDE_LABELS[side],
+                    'plot_cfg': dict(plot_cfg),
                     'reflection': refl_cfg,
                 })
+        else:
+            mean_edges = mean_pt_bins(config)
+            n_mean_bins = len(mean_edges) - 1
+            selected_mean_bins = select_indices(n_mean_bins, plot_cfg['mean_bins']) if plot_cfg['enabled'] else set()
+            for side in SIDES:
+                sigma_file = resolve_sigma_file(settings, run, run / 'sigma' / side / 'sigma_00.root', side=side)
+                widths, fix_sigma = resolve_sigma(settings, pt_edges, prefit_sigma=False, sigma_file=sigma_file)
+                means = load_mean_reference(sigma_file, pt_edges) if use_file_ref else None
+                for mean_idx, (low, high) in enumerate(zip(mean_edges[:-1], mean_edges[1:])):
+                    label = bin_label(low, high, 100)
+                    output_file = run / 'raw_yields' / side / label / ('raw_yields_' + projection.name.removeprefix('proj_'))
+                    mass_paths = [f'{bin_label(pt_low, pt_high)}/{side}/{label}/hMassData'
+                                  for pt_low, pt_high in zip(pt_edges[:-1], pt_edges[1:])]
+                    parameters = build_parameters(settings, pt_edges, particle,
+                                                  sigmas=widths, fix_sigma=fix_sigma, means=means)
+                    tasks.append({
+                        'label': f'{side}/{label}',
+                        'side': side,
+                        'output_file': output_file,
+                        'projection': projection,
+                        'pt_edges': pt_edges,
+                        'mass_paths': mass_paths,
+                        'parameters': parameters,
+                        'selection_label': charm_bulk_label(side, low, high),
+                        'plot_cfg': {**plot_cfg, 'enabled': mean_idx in selected_mean_bins},
+                        'reflection': refl_cfg,
+                    })
 
+        total = len(tasks)
         n_workers = min(max(1, workers), total) if prefit_sigma else 1
         done = 0
         with alive_bar(total, title='mass_fit', receipt=False,

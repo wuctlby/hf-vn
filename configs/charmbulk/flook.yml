@@ -3,20 +3,22 @@ suffix: new_projs_prep
 Dmeson: Dzero
 ptbins: [1, 1.5, 2, 2.5, 3, 3.5, 4, 5, 6, 8, 12]
 groups: charmbulk
+diagnostic_same_side_binning: false  # Nominal D(A) bins on MeanPtB and D(B) on MeanPtA.
 
 # true false
 operations:
   preprocess: true
-  make_yaml: true
-  proj_data: true
-  proj_mc: true
-  proj_bulk: true
-  efficiencies: true
-  mass_fit: true
-  cut_variation: true
-  mean_pt: true
-  pt_fraction: true
-  compute_v0pt: true
+  make_yaml: false
+  make_mean_pt_bins: false
+  proj_data: false
+  proj_mc: false
+  proj_bulk: false
+  efficiencies: false
+  mass_fit: false
+  cut_variation: false
+  mean_pt: false
+  pt_fraction: false
+  compute_v0pt: false
 preprocess:
   outdir: /home/wuct/ALICE/reps/hf-vn-dev/dev-v0pT/validation/flook
   inputs:
@@ -37,10 +39,13 @@ preprocess:
 projections:
   proj_mc_charmbulk:
     preprocessed: true
-    PtWeightsFile: ''
-    ApplyPtWeightsD: false
-    ApplyPtWeightsB: false
-    ApplyBSpeciesWeights: false
+    mc_weights:
+      pt:
+        file: ''
+        raa_model: 'TAMU'
+        variation: 'cent'
+        apply_prompt: false
+        apply_nonprompt: false
     selections:
       y_ranges: [[-0.8, -0.2], [0.2, 0.8]]
 
@@ -54,13 +59,13 @@ projections:
     # meanPtBins: 6 # int, bin number, equal-statistics (evenly spaced in quantile) within quantiles=[0.0, 1.0], source=sym
     meanPtBins: 
       nbins: 12
-      quantile_levels: [0.0015, 0.9985] # ±3σ (2.96σ)
+      quantile_levels: [0.00135, 0.99865] # real 3 sigma #[0.0015, 0.9985] # ±3σ (2.96σ)
       source: sym # calculate binning from a_side | b_side | sym (a+b)
 
 
 cut_variation:
   corr_bdt_cut:
-    bkg_max: [0.005, 0.005, 0.005, 0.005, 0.006, 0.006, 0.006, 0.008, 0.01, 0.02, 0.02]
+    bkg_max: [0.004, 0.004, 0.004, 0.004, 0.005, 0.006, 0.006, 0.008, 0.01, 0.02, 0.02]
     sig:
         min: [0.22, 0.22, 0.22,  0.22,  0.16,  0.16,  0.16,  0.15,  0.08,  0.10, 0.10]
         max: [0.96, 0.96, 0.96,  0.96,  0.96,  0.96,  0.96,  0.96,  0.96,  0.96, 0.96]
@@ -75,7 +80,7 @@ fitConfig:
   MassFitRanges: [1.72, 2.02]
   BkgFunc: kExpo
   SgnFunc: kGaus
-  Rebin: [2, 2, 2, 2, 4, 6, 6, 6, 8]
+  Rebin: [4, 4, 4, 4, 4, 4, 6, 6, 6, 8]
   reflection:
     enabled: true
     model: doublegaus

@@ -65,8 +65,9 @@ def particle_pt_label(particle, low, high):
 
 
 def charm_bulk_label(side, low, high):
-    return (rf"{SIDE_LABELS[side]}, "
-            rf"${low:g} \leq \langle \mathrm{{mean}} p_{{\mathrm{{T}}}}\rangle < {high:g}$ GeV/$c$")
+    """Label the opposite-side mean-pT interval for a candidate on ``side``."""
+    subevent = {"a_side": "B", "b_side": "A"}[side]
+    return rf"${low:g} \leq [p_{{\mathrm{{T}}}}]_{{\mathrm{{{subevent}}}}} < {high:g}$ GeV/$c$"
 
 
 def centrality_label(low, high):

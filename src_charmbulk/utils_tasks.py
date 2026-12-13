@@ -175,10 +175,10 @@ TASKS_CHARMBULK = [
     Task('pre_fit', 'mass_fit.py',
          operation='mass_fit',
          args=('--prefit-sigma', '--model', 'charm_bulk'),
-         deps=('proj_data_charmbulk', 'proj_mc_charmbulk', 'make_mean_pt_bins'),
+         deps=('proj_data_charmbulk', 'proj_mc_charmbulk'),
          inputs=('projs/proj_data/proj_00.root', 'projs/proj_mc/proj_00.root'),
          outputs=('sigma/',),
-         config_keys=('fitConfig', 'ptbins', 'Dmeson', MEAN_PT_BINS),
+         config_keys=('fitConfig', 'ptbins', 'Dmeson'),
          expand='inner',
          condition=_prefit_needed),
 
