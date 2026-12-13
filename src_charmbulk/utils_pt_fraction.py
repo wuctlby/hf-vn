@@ -3,27 +3,44 @@ import numpy as np
 import ROOT
 
 
-def read_corrected_yields(cutvar_file, ptBins):
-    """Read corrected prompt + feed-down yields and their total from one cutVar file.
+def read_corrected_yields(cutvar_file, ptBins, source='prompt'):
+    """Read corrected yields from one cutVar file (``prompt`` | ``fd`` | ``total``).
 
-    Returns ``(total, total_errors)``; total = prompt + feeddown, with the correlated
-    covariance (``hCovPromptFD``) propagated into the errors.
+    ``prompt`` reads ``hCorrYieldPrompt``; ``fd`` reads ``hCorrYieldFD``; ``total``
+    sums prompt + feed-down with the correlated covariance (``hCovPromptFD``)
+    propagated into the errors.
     """
+    if source not in ('prompt', 'fd', 'total'):
+        raise ValueError(f'Unknown corrected-yield source: {source!r}')
     nPtBins = len(ptBins) - 1
-    with ROOT.TFile.Open(str(cutvar_file)) as source:
-        prompt = source.Get('hCorrYieldPrompt')
-        feeddown = source.Get('hCorrYieldFD')
-        cov = source.Get('hCovPromptFD')
-        if not prompt or not feeddown or not cov:
+    with ROOT.TFile.Open(str(cutvar_file)) as source_file:
+        prompt = source_file.Get('hCorrYieldPrompt')
+        feeddown = source_file.Get('hCorrYieldFD')
+        cov = source_file.Get('hCovPromptFD')
+        if (source in ('prompt', 'total') and not prompt) or (source in ('fd', 'total') and not feeddown) or (source == 'total' and not cov):
             raise KeyError(f'Missing corrected yields in {cutvar_file}')
-        actual_binning = [prompt.GetBinLowEdge(i) for i in range(1, nPtBins + 2)]
-        if prompt.GetNbinsX() != nPtBins or not np.allclose(actual_binning, ptBins):
-            raise ValueError('Corrected yield pT bins do not match configuration')
-        prompt_yields = np.array([prompt.GetBinContent(i) for i in range(1, nPtBins + 1)])
-        feeddown_yields = np.array([feeddown.GetBinContent(i) for i in range(1, nPtBins + 1)])
-        prompt_errors = np.array([prompt.GetBinError(i) for i in range(1, nPtBins + 1)])
-        feeddown_errors = np.array([feeddown.GetBinError(i) for i in range(1, nPtBins + 1)])
-        cov_values = np.array([cov.GetBinContent(i) for i in range(1, nPtBins + 1)])
+        ref = feeddown if source == 'fd' else prompt
+        n_actual = ref.GetNbinsX()
+        actual_binning = [ref.GetBinLowEdge(i) for i in range(1, n_actual + 2)]
+        start = next(
+            (i for i in range(n_actual - nPtBins + 1)
+             if np.allclose(actual_binning[i:i + nPtBins + 1], ptBins)),
+            None,
+        )
+        if start is None:
+            raise ValueError(f'Corrected yield pT bins {actual_binning} do not contain {ptBins}')
+        bins = range(start + 1, start + nPtBins + 1)
+        if source in ('prompt', 'fd'):
+            yields = np.array([ref.GetBinContent(i) for i in bins])
+            errors = np.array([ref.GetBinError(i) for i in bins])
+            if not np.isfinite(yields).all() or not np.isfinite(errors).all() or np.any(errors < 0):
+                raise ValueError(f'Invalid {source} corrected yields or errors')
+            return yields, errors
+        prompt_yields = np.array([prompt.GetBinContent(i) for i in bins])
+        feeddown_yields = np.array([feeddown.GetBinContent(i) for i in bins])
+        prompt_errors = np.array([prompt.GetBinError(i) for i in bins])
+        feeddown_errors = np.array([feeddown.GetBinError(i) for i in bins])
+        cov_values = np.array([cov.GetBinContent(i) for i in bins])
     total = prompt_yields + feeddown_yields
     variances = prompt_errors ** 2 + feeddown_errors ** 2 + 2 * cov_values
     if not np.isfinite(total).all() or np.any(variances < -1e-8):

@@ -173,51 +173,17 @@ def preserve_ranges(sparse):
             sparse.GetAxis(index).SetRange(first, last) if selected else sparse.GetAxis(index).SetRange(0, 0)
 
 
-def _probe(source, paths, name, preprocessed):
-    """Return the first non-empty object among ``paths`` (ordered candidates)."""
-    for path in paths:
-        sparse = source.Get(path)
-        if sparse:
-            return sparse
-    raise KeyError(
-        f'{name} missing from {source.GetName()} (preprocessed={preprocessed}); probed {list(paths)}')
-
-
-def _axis_titles(sparse):
-    return [sparse.GetAxis(index).GetTitle() for index in range(sparse.GetNdimensions())]
-
-
-def _required_axes(spec):
-    required = set(spec.category_cuts)
-    for _, derived_axes in spec.derived.values():
-        required.update(derived_axes)
-    return required
-
-
-def _single_title_variable(title):
-    """Variable name a single axis title maps to, or None (duplicates cannot occur)."""
-    axes, _ = resolve_axes_from_titles([title])
-    return next(iter(axes), None)
-
-
-def _derived_axes(spec, name):
-    entry = spec.derived.get(name)
-    if entry is None:
-        raise ValueError(f'{name}: no derived output declared for this sparse (declared: {sorted(spec.derived)})')
-    return entry
-
-
 def _resolve_mc_axes(sparse, spec, name):
     """Adopt title-resolved MC axes, warning once per layout; raise on required gaps."""
-    titles = _axis_titles(sparse)
+    titles = [sparse.GetAxis(index).GetTitle() for index in range(sparse.GetNdimensions())]
     resolved, unmatched = resolve_axes_from_titles(titles)
-    required = _required_axes(spec)
+    required = set(spec.category_cuts).union(*(ax for _, ax in spec.preprocessed.values()))
     for index, title in unmatched:
-        variable = _single_title_variable(title)
-        if variable in required:
+        dup = next(iter(resolve_axes_from_titles([title])[0]), None)
+        if dup in required:
             raise ValueError(
                 f'{name}: axis title {title!r} at index {index} in {sparse.GetName()} ambiguously '
-                f'duplicates required axis {variable!r}')
+                f'duplicates required axis {dup!r}')
         key = (sparse.GetName(), index, title)
         if key not in _unmatched_warned:
             _unmatched_warned.add(key)
@@ -262,67 +228,126 @@ def _resolve_mc_axes(sparse, spec, name):
     return resolved
 
 
-def _validate_data_axes(sparse, spec, name):
-    """Trust ``raw_axes`` for DATA and cross-check the titles that can be recognized."""
-    ndim = sparse.GetNdimensions()
-    if ndim != len(spec.raw_axes):
+def _resolve_data_axes(obj, expected_axes):
+    """Use O2 axis names, or the physical titles of older ROOT files."""
+    if isinstance(obj, ROOT.TH1):
+        axis_objects = (obj.GetXaxis(), obj.GetYaxis(), obj.GetZaxis())[:obj.GetDimension()]
+    else:
+        axis_objects = [obj.GetAxis(i) for i in range(obj.GetNdimensions())]
+    axes = {}
+    for index, axis in enumerate(axis_objects):
+        variable = axis.GetName()
+        if variable not in expected_axes:
+            title = axis.GetTitle()
+            variable = title if title in expected_axes else next(iter(resolve_axes_from_titles([title])[0]), None)
+        if variable not in expected_axes:  # Older files may also contain a pT-product axis.
+            continue
+        if variable in axes:
+            raise ValueError(
+                f'{obj.GetName()}: duplicate axis {variable} at {axes[variable]} '
+                f'({axis_objects[axes[variable]].GetTitle()!r}) and {index} ({axis.GetTitle()!r})'
+            )
+        axes[variable] = index
+    missing = set(expected_axes) - axes.keys()
+    if missing:
+        titles = [axis.GetTitle() for axis in axis_objects]
+        raise ValueError(f'{obj.GetName()}: missing required axes {sorted(missing)} (titles={titles})')
+    if isinstance(obj, ROOT.TH1) and tuple(axes) != expected_axes:
+        # The joint TH2 is also consumed directly via ProjectionX/Y by the CDF stage.
+        raise ValueError(f'{obj.GetName()}: expected TH2 axes {expected_axes}, got {tuple(axes)}')
+    return axes
+
+
+def _validate_axes(obj, expected_axes, name, *, strict=False, pinned_axes=()):
+    """Cross-check an object's axis titles against ``expected_axes`` and return ``{variable: index}``."""
+    if isinstance(obj, ROOT.TH1):
+        ndim = obj.GetDimension()
+        titles = [obj.GetXaxis().GetTitle(), obj.GetYaxis().GetTitle(), obj.GetZaxis().GetTitle()][:ndim]
+    else:
+        ndim = obj.GetNdimensions()
+        titles = [obj.GetAxis(index).GetTitle() for index in range(ndim)]
+    if ndim != len(expected_axes):
         raise ValueError(
-            f'{name}: raw sparse {sparse.GetName()} has {ndim} axes, expected {len(spec.raw_axes)} '
-            f'from raw_axes {list(spec.raw_axes)}')
-    axes = {variable: index for index, variable in enumerate(spec.raw_axes)}
-    titles = _axis_titles(sparse)
-    resolved, _ = resolve_axes_from_titles(titles)
+            f'{name}: sparse {obj.GetName()} has {ndim} axes, expected {len(expected_axes)} '
+            f'from expected axes {list(expected_axes)}')
+
+    axes = {variable: index for index, variable in enumerate(expected_axes)}
+    resolved, unmatched = resolve_axes_from_titles(titles)
+    for index, title in unmatched:
+        dup = next(iter(resolve_axes_from_titles([title])[0]), None)
+        if dup is None:
+            continue
+        msg = f'{name}: duplicate axis title {title!r} ({dup}) at index {index} in {obj.GetName()} ({titles})'
+        if strict or dup in CORE_AXES or expected_axes[index] in CORE_AXES:
+            raise ValueError(msg)
+        logger.warning(msg)
+
     for variable, index in resolved.items():
+        if axes.get(variable) == index:
+            continue
+        if (strict and expected_axes[index] == 'ScoreFD' and variable == 'ScorePrompt'
+                and 'ScoreFD' in pinned_axes and 'ScorePrompt' in pinned_axes
+                and 'ScorePrompt' not in axes):
+            # 2023 pass4 O2 D0 Reco: ScoreFD holds the 'BDT score prompt.' slot by design.
+            continue
         if variable not in axes:
-            logger.warning('%s: resolved axis %r at index %d is not declared in raw_axes %s; ignoring',
-                           name, variable, index, list(spec.raw_axes))
+            msg = (f'{name}: resolved axis {variable!r} at index {index} is not declared in expected axes '
+                   f'{list(expected_axes)} in {obj.GetName()}')
+            if strict or variable in CORE_AXES or expected_axes[index] in CORE_AXES:
+                raise ValueError(msg)
+            logger.warning('%s; ignoring', msg)
             continue
-        if axes[variable] == index:
-            continue
-        message = (f'{name}: axis title for {variable} at index {index} disagrees with raw_axes index '
-                   f'{axes[variable]} in {sparse.GetName()} ({titles})')
-        if variable in CORE_AXES:
-            raise ValueError(message)
-        logger.warning(message)
+        msg = (f'{name}: axis title for {variable} at index {index} disagrees with expected index '
+               f'{axes[variable]} in {obj.GetName()} ({titles})')
+        if strict or variable in CORE_AXES or expected_axes[index] in CORE_AXES:
+            raise ValueError(msg)
+        logger.warning(msg)
     return axes
-
-
-def _validate_preprocessed_axes(sparse, spec, name):
-    _, derived_axes = _derived_axes(spec, name)
-    axes = {variable: index for index, variable in enumerate(derived_axes)}
-    if sparse.GetNdimensions() != len(axes):
-        raise ValueError(
-            f'{name}: preprocessed sparse {sparse.GetName()} has {sparse.GetNdimensions()} axes, '
-            f'expected {len(axes)} from derived axes {list(derived_axes)}')
-    return axes
-
-
-def _get_preprocessed_bundle(source, spec, name):
-    """Load every derived object of a multi-output spec (Bulk), with its own axes."""
-    bundle, axes = {}, {}
-    for key, (path, derived_axes) in spec.derived.items():
-        obj = _probe(source, (path,), key, preprocessed=True)
-        if isinstance(obj, ROOT.THnBase):
-            ROOT.SetOwnership(obj, True)
-        else:
-            obj.SetDirectory(0)
-            ROOT.SetOwnership(obj, True)
-        bundle[key] = obj
-        axes[key] = {variable: index for index, variable in enumerate(derived_axes)}
-    return bundle, axes
 
 
 def get_sparse(source, name='CharmBulk', particle='Dzero', preprocessed=False):
     """Return ``(sparse, axes)`` for a declared sparse, raw or preprocessed."""
     spec = get_sparse_spec(name, particle)
     if preprocessed:
-        if len(spec.derived) > 1:
-            return _get_preprocessed_bundle(source, spec, name)
-        path, _ = _derived_axes(spec, name)
-        sparse = _probe(source, (path,), name, preprocessed=True)
-        return sparse, _validate_preprocessed_axes(sparse, spec, name)
+        bundle, axes_map = {}, {}
+        try:
+            for key, (path, prep_axes) in spec.preprocessed.items():
+                obj = source.Get(path)
+                if not obj:
+                    raise KeyError(
+                        f'{key} missing from {source.GetName()} (preprocessed=True); probed {[path]}')
+                if isinstance(obj, ROOT.TH1):
+                    obj.SetDirectory(0)
+                if isinstance(obj, ROOT.TObject):
+                    ROOT.SetOwnership(obj, True)
+                bundle[key] = obj
+                if spec.prep in ('data', 'bulk'):
+                    axes_map[key] = _resolve_data_axes(obj, prep_axes)
+                else:
+                    axes_map[key] = _validate_axes(obj, prep_axes, key, strict=True, pinned_axes=spec.pinned_axes)
+        except BaseException:
+            release_thn(bundle)
+            raise
+        if len(spec.preprocessed) == 1:
+            only_key = next(iter(spec.preprocessed))
+            return bundle[only_key], axes_map[only_key]
+        return bundle, axes_map
 
-    sparse = _probe(source, spec.raw_paths, name, preprocessed=False)
+    sparse = None
+    for path in spec.raw_paths:
+        candidate = source.Get(path)
+        if candidate:
+            sparse = candidate
+            break
+    if not sparse:
+        raise KeyError(
+            f'{name} missing from {source.GetName()} (preprocessed=False); probed {list(spec.raw_paths)}')
+    if isinstance(sparse, ROOT.TH1):
+        sparse.SetDirectory(0)
+    if isinstance(sparse, ROOT.TObject):
+        ROOT.SetOwnership(sparse, True)
+    if spec.prep in ('data', 'bulk'):
+        return sparse, _resolve_data_axes(sparse, spec.raw_axes)
     if spec.auto_resolve:
         return sparse, _resolve_mc_axes(sparse, spec, name)
-    return sparse, _validate_data_axes(sparse, spec, name)
+    return sparse, _validate_axes(sparse, spec.raw_axes, name, strict=False, pinned_axes=spec.pinned_axes)

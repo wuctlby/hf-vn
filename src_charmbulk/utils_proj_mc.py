@@ -5,6 +5,7 @@ import ROOT
 from utils_thn import (get_sparse, select_mc_category, preserve_ranges, set_range,
                        apply_selections, apply_cutset, pack_selections, release_thn)
 from utils_common import bin_label, histogram, preprocessed_files
+from utils_data_model import get_sparse_spec
 from utils_label import SIDES
 from utils_list import list_files
 
@@ -25,7 +26,11 @@ def load_mc(config, process, pt_index, cuts=None):
 
     ### LOAD PREPROCESSED MC ###
     if process.get('preprocessed', False):
-        files = preprocessed_files(config, 'mc', pt_range=(low, high), cuts=cuts)
+        targets = {get_sparse_spec(name, particle).prep for name in names}
+        if len(targets) != 1:
+            raise ValueError(f'MC sparses {names} span multiple preprocess targets {sorted(targets)}')
+        target = next(iter(targets))
+        files = preprocessed_files(config, target, pt_range=(low, high), cuts=cuts)
         for name in names:
             sparse, axes = None, None
             try:
@@ -39,7 +44,6 @@ def load_mc(config, process, pt_index, cuts=None):
                         if sparse is None:
                             axes = current_axes
                             # Take ownership directly without Clone()
-                            ROOT.SetOwnership(current, True)
                             sparse = current
                             current = None
                         else:

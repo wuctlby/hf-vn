@@ -1,4 +1,4 @@
-"""Compare run-by-run and group/all tracking efficiency projections vs pT."""
+"""Compare run-by-run and group/all tracking efficiency projections vs pT and eta."""
 import math
 from pathlib import Path
 
@@ -24,16 +24,63 @@ OUTPUT_DIR = BASE_DIR / "compare"
 # plot settings
 CANVAS_W, CANVAS_H = 2560, 1440
 X_RANGE = (0.1, 6.0)
+ETA_RANGE = (-0.8, 0.8)
 ALPHA = 0.8
 MEAN_PT_RANGE = (0.2, 1.2)
+# MEAN_EFF_SPECS = {
+#     "hEffAll": ((5.4, 6.4), 0.1, 1),    # (range, bin_width, group_bins)
+#     "hEffPrim": ((0.6, 0.76), 0.01, 1),  # (range, bin_width, group_bins)
+# }
 MEAN_EFF_SPECS = {
-    "hEffAll": ((5.4, 6.4), 0.1, 1),    # (range, bin_width, group_bins)
-    "hEffPrim": ((0.6, 0.76), 0.01, 1),  # (range, bin_width, group_bins)
+    "hEffAll": ((0.6, 0.7), 0.01, 1),    # (range, bin_width, group_bins)
+    "hEffPrim": ((0.6, 0.7), 0.01, 1),  # (range, bin_width, group_bins)
+}
+MEAN_EFF_SPECS = {
+    "hEffAll": ((0.66, 0.76), 0.01, 1),    # (range, bin_width, group_bins)
+    "hEffPrim": ((0.66, 0.76), 0.01, 1),  # (range, bin_width, group_bins)
 }
 MEAN_EFF_RUNS_PER_LINE = 5
 HIST_SPECS = [
-    ("hEffAllPt", "hEffAll", "Efficiency (rec. all / gen. prim.) vs #it{p}_{T}", "Efficiency"),
-    ("hEffPrimPt", "hEffPrim", "Primary efficiency (rec. prim. / gen. prim.) vs #it{p}_{T}", "Primary efficiency"),
+    (
+        "hEffAllPt",
+        "hEffAll",
+        "Efficiency (rec. all / gen. prim.) vs #it{p}_{T}",
+        "Efficiency",
+        "#it{p}_{T} (GeV/#it{c})",
+        X_RANGE,
+        True,
+        "|#eta| < 0.8",
+    ),
+    (
+        "hEffPrimPt",
+        "hEffPrim",
+        "Primary efficiency (rec. prim. / gen. prim.) vs #it{p}_{T}",
+        "Primary efficiency",
+        "#it{p}_{T} (GeV/#it{c})",
+        X_RANGE,
+        True,
+        "|#eta| < 0.8",
+    ),
+    (
+        "hEffAllEta",
+        "hEffAllEta",
+        "Efficiency (rec. all / gen. prim.) vs #eta",
+        "Efficiency",
+        "#eta",
+        ETA_RANGE,
+        False,
+        f"{X_RANGE[0]:g} < #it{{p}}_{{T}} < {X_RANGE[1]:g} GeV/#it{{c}}",
+    ),
+    (
+        "hEffPrimEta",
+        "hEffPrimEta",
+        "Primary efficiency (rec. prim. / gen. prim.) vs #eta",
+        "Primary efficiency",
+        "#eta",
+        ETA_RANGE,
+        False,
+        f"{X_RANGE[0]:g} < #it{{p}}_{{T}} < {X_RANGE[1]:g} GeV/#it{{c}}",
+    ),
 ]
 MARKER_STYLES = (20, 21, 22, 23, 33, 34, 24, 25, 26, 27)
 
@@ -45,6 +92,10 @@ def build_canvas(
     y_title: str,
     legend_title: str,
     out_path: Path,
+    x_title: str = "#it{p}_{T} (GeV/#it{c})",
+    x_range: tuple[float, float] = X_RANGE,
+    logx: bool = True,
+    note: str = "|#eta| < 0.8",
 ):
     """Build a 2K comparison canvas (left 2/3 split 7:3 eff/ratio, right 1/3 rainbow legend)."""
     n = len(entries)
@@ -65,13 +116,13 @@ def build_canvas(
         h_ratio.Divide(h, h_ref, 1.0, 1.0)
         ratios.append((i, h_ratio))
 
-    # Determine robust Y range for top efficiency panel within X_RANGE
+    # Determine robust Y range for top efficiency panel within x_range
     vals = []
     vals_plus_err = []
     for _, h in entries:
         ax = h.GetXaxis()
-        b_lo = max(1, ax.FindFixBin(X_RANGE[0] + 1e-6))
-        b_hi = min(h.GetNbinsX(), ax.FindFixBin(X_RANGE[1] - 1e-6))
+        b_lo = max(1, ax.FindFixBin(x_range[0] + 1e-6))
+        b_hi = min(h.GetNbinsX(), ax.FindFixBin(x_range[1] - 1e-6))
         for b in range(b_lo, b_hi + 1):
             v = h.GetBinContent(b)
             e = h.GetBinError(b)
@@ -95,14 +146,14 @@ def build_canvas(
             step = 1.0
         y_hi = max(step, math.ceil(y_raw / step) * step)
 
-    # Determine robust Y range for bottom ratio panel within X_RANGE
+    # Determine robust Y range for bottom ratio panel within x_range
     r_vals = []
     r_lo_errs = []
     r_hi_errs = []
     for _, h_ratio in ratios:
         ax = h_ratio.GetXaxis()
-        b_lo = max(1, ax.FindFixBin(X_RANGE[0] + 1e-6))
-        b_hi = min(h_ratio.GetNbinsX(), ax.FindFixBin(X_RANGE[1] - 1e-6))
+        b_lo = max(1, ax.FindFixBin(x_range[0] + 1e-6))
+        b_hi = min(h_ratio.GetNbinsX(), ax.FindFixBin(x_range[1] - 1e-6))
         for b in range(b_lo, b_hi + 1):
             v = h_ratio.GetBinContent(b)
             e = h_ratio.GetBinError(b)
@@ -151,7 +202,7 @@ def build_canvas(
     pad_top.SetRightMargin(m_right)
     pad_top.SetTopMargin(95.0 / (CANVAS_H * (1.0 - y_split)))
     pad_top.SetBottomMargin(0.022)
-    pad_top.SetLogx(1)
+    pad_top.SetLogx(1 if logx else 0)
     pad_top.SetTickx(1)
     pad_top.SetTicky(1)
     pad_top.SetGridy(1)
@@ -162,7 +213,7 @@ def build_canvas(
     pad_bot.SetRightMargin(m_right)
     pad_bot.SetTopMargin(0.025)
     pad_bot.SetBottomMargin(155.0 / (CANVAS_H * y_split))
-    pad_bot.SetLogx(1)
+    pad_bot.SetLogx(1 if logx else 0)
     pad_bot.SetTickx(1)
     pad_bot.SetTicky(1)
     pad_bot.SetGridy(1)
@@ -179,12 +230,14 @@ def build_canvas(
 
     # Top panel: efficiency curves
     pad_top.cd()
-    frame_top = pad_top.DrawFrame(X_RANGE[0], y_lo, X_RANGE[1], y_hi)
+    frame_top = pad_top.DrawFrame(x_range[0], y_lo, x_range[1], y_hi)
     keep.append(frame_top)
 
     xax_top = frame_top.GetXaxis()
     xax_top.SetLabelSize(0)
     xax_top.SetTitleSize(0)
+    if not logx:
+        xax_top.SetNdivisions(508)
 
     yax_top = frame_top.GetYaxis()
     yax_top.SetTitle(y_title)
@@ -196,7 +249,7 @@ def build_canvas(
     yax_top.SetNdivisions(506)
 
     if y_lo < 1.0 < y_hi:
-        line_top = ROOT.TLine(X_RANGE[0], 1.0, X_RANGE[1], 1.0)
+        line_top = ROOT.TLine(x_range[0], 1.0, x_range[1], 1.0)
         line_top.SetLineColor(ROOT.kGray + 2)
         line_top.SetLineStyle(2)
         line_top.SetLineWidth(2)
@@ -237,26 +290,29 @@ def build_canvas(
     lat_note.SetTextFont(43)
     lat_note.SetTextSize(32)
     lat_note.SetTextAlign(13)
-    lat_note.DrawLatex(m_left + 0.025, 1.0 - pad_top.GetTopMargin() - 0.035, "|#eta| < 0.8")
+    lat_note.DrawLatex(m_left + 0.025, 1.0 - pad_top.GetTopMargin() - 0.035, note)
     keep.extend([lat_title, lat_note])
 
     pad_top.RedrawAxis()
 
     # Bottom panel: ratio to first entry
     pad_bot.cd()
-    frame_bot = pad_bot.DrawFrame(X_RANGE[0], r_lo, X_RANGE[1], r_hi)
+    frame_bot = pad_bot.DrawFrame(x_range[0], r_lo, x_range[1], r_hi)
     keep.append(frame_bot)
 
     xax_bot = frame_bot.GetXaxis()
-    xax_bot.SetTitle("#it{p}_{T} (GeV/#it{c})")
+    xax_bot.SetTitle(x_title)
     xax_bot.SetTitleFont(43)
     xax_bot.SetLabelFont(43)
     xax_bot.SetTitleSize(42)
     xax_bot.SetLabelSize(34)
     xax_bot.SetTitleOffset(1.22)
     xax_bot.SetLabelOffset(0.018)
-    xax_bot.SetMoreLogLabels(True)
-    xax_bot.SetNoExponent(True)
+    if logx:
+        xax_bot.SetMoreLogLabels(True)
+        xax_bot.SetNoExponent(True)
+    else:
+        xax_bot.SetNdivisions(508)
 
     yax_bot = frame_bot.GetYaxis()
     yax_bot.SetTitle(f"Ratio / {ref_label}")
@@ -269,7 +325,7 @@ def build_canvas(
     yax_bot.SetNdivisions(505)
     yax_bot.CenterTitle(True)
 
-    line_bot = ROOT.TLine(X_RANGE[0], 1.0, X_RANGE[1], 1.0)
+    line_bot = ROOT.TLine(x_range[0], 1.0, x_range[1], 1.0)
     line_bot.SetLineColor(ROOT.kGray + 2)
     line_bot.SetLineStyle(2)
     line_bot.SetLineWidth(2)
@@ -669,7 +725,7 @@ comparisons = [
 ]
 
 for comp_tag, legend_title, file_entries in comparisons:
-    for hist_name, out_tag, title, y_title in HIST_SPECS:
+    for hist_name, out_tag, title, y_title, x_title, x_range, logx, note in HIST_SPECS:
         loaded: list[tuple[str, ROOT.TH1]] = []
         skipped: list[str] = []
         for label, root_path in file_entries:
@@ -709,10 +765,14 @@ for comp_tag, legend_title, file_entries in comparisons:
             y_title=y_title,
             legend_title=legend_title,
             out_path=out_png,
+            x_title=x_title,
+            x_range=x_range,
+            logx=logx,
+            note=note,
         )
         print(f"[INFO] Saved {out_png} ({len(loaded)} entries)")
 
-        if comp_tag == "run_by_run":
+        if comp_tag == "run_by_run" and out_tag in MEAN_EFF_SPECS:
             eff_range, bin_width, group_bins = MEAN_EFF_SPECS[out_tag]
             out_mean_png = OUTPUT_DIR / f"{comp_tag}_{out_tag}_mean.png"
             c_mean = build_mean_eff_canvas(

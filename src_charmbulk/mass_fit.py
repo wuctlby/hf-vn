@@ -45,6 +45,9 @@ from pathlib import Path
 
 import numpy as np
 import ROOT
+# Initialize ROOT/Cling (and its libzstd) before TensorFlow loads its bundled ZSTD symbols
+ROOT.gROOT.SetBatch(True)
+ROOT.TH1.AddDirectory(False)
 import tensorflow as tf
 try:
     tf.config.threading.set_intra_op_parallelism_threads(1)
@@ -60,9 +63,6 @@ from utils_label import PARTICLE_MASSES, charm_bulk_label, SIDES
 from utils_log import elapsed, logger
 from utils_mass_fit import fitter_core_histo
 from utils_plot import write_fit_plots
-
-ROOT.gROOT.SetBatch(True)
-ROOT.TH1.AddDirectory(False)
 
 #000 ── Constants & helpers ─────────────────────────────────────────────
 

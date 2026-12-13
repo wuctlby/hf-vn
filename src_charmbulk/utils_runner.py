@@ -199,7 +199,7 @@ class Fingerprinter:
         target_dir = preprocess_dir(config) / target
         meta_path = target_dir / 'meta.yaml'
         meta = (open_yaml(meta_path) or {}) if meta_path.is_file() else {}
-        is_pt_split = ('Pt' in meta) or (target != 'bulk' and any(target_dir.glob('pt_*')))
+        is_pt_split = ('Pt' in meta) or any(target_dir.glob('pt_*'))
         if is_pt_split:
             ptbins = config['ptbins']
             files = [

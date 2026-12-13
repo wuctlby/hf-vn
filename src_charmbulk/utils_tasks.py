@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from utils_common import SRC_CHARMBULK
+from utils_data_model import PREP_TARGETS
 
 # config dot-path read by every charm-bulk task that resolves the mean-pT layout
 MEAN_PT_BINS = 'projections.proj_data_bulk.meanPtBins'
@@ -39,7 +40,12 @@ class Task:
     expand: str = None          # None=once | 'cutset'=loop over cutsets | 'inner'=pass -w
     condition: Callable = None  # config -> bool; None = always run
     cached: bool = True         # False = run directly without CAS sandbox/cache
-    prep: str = None            # preprocessed target subdir ('bulk'/'data'/'mc'/...), if consumed
+    prep: str = None            # preprocessed target subdir ('data'/'bulk'/'mc'), if consumed
+
+    def __post_init__(self):
+        if self.prep is not None and self.prep not in PREP_TARGETS:
+            raise ValueError(
+                f'Task {self.name!r}: invalid prep={self.prep!r}; expected one of {sorted(PREP_TARGETS)}')
 
     @property
     def script_path(self):
@@ -135,7 +141,7 @@ TASKS_CHARMBULK = [
          deps=('make_yaml', 'make_mean_pt_bins'),
          inputs=('cutsets/cutset_{cutset}.yml',),
          outputs=('projs/proj_data/',),
-         config_keys=('projections.proj_data_charmbulk', MEAN_PT_BINS, 'ptbins', 'Dmeson'),
+         config_keys=('projections.proj_data_charmbulk', MEAN_PT_BINS, 'diagnostic_same_side_binning', 'ptbins', 'Dmeson'),
          expand='cutset',
          prep='data'),
 
@@ -154,7 +160,7 @@ TASKS_CHARMBULK = [
          args=('--process', 'proj_data_bulk'),
          deps=('make_mean_pt_bins',),
          outputs=('projs/proj_bulk/',),
-         config_keys=('projections.proj_data_bulk',),
+         config_keys=('projections.proj_data_bulk', 'diagnostic_same_side_binning'),
          prep='bulk'),
 
     Task('efficiencies', 'efficiencies.py',
@@ -213,7 +219,7 @@ TASKS_CHARMBULK = [
          deps=('mean_pt', 'pt_fraction', 'proj_bulk', 'make_mean_pt_bins'),
          inputs=('v0pT/mean_pT/', 'v0pT/fraction/', 'projs/proj_bulk/proj_bulk.root'),
          outputs=('v0pT/results/',),
-         config_keys=('ptbins', 'pt_fraction.method', MEAN_PT_BINS)),
+         config_keys=('ptbins', 'pt_fraction', MEAN_PT_BINS)),
 ]
 
 TASK_GROUPS = {

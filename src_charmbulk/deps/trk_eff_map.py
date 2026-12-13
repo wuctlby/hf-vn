@@ -718,13 +718,19 @@ def compute_eff_map(inputs: list[str], outdir: Path, cfg: dict) -> Path:
     h_gen_tot.SetDirectory(0)
     h_gen_tot.Add(h_gen_nosel)
 
-    h_rec_all = rebin_th2(hRecs["hEffRecAll"], BINNING, ETA_BINS, "hEffRecAll_rebin")
+    # h_rec_all = rebin_th2(hRecs["hEffRecAll"], BINNING, ETA_BINS, "hEffRecAll_rebin")
     h_rec_prim = rebin_th2(hRecs["hEffRecPrim"], BINNING, ETA_BINS, "hEffRecPrim_rebin")
     h_rec_prim_genpt = rebin_th2(hRecs["hEffRecPrimGenPt"], BINNING, ETA_BINS, "hEffRecPrimGenPt_rebin")
+    h_rec_sec = rebin_th2(hRecs["hEffRecSec"], BINNING, ETA_BINS, "hEffRecSec_rebin")
+    h_rec_other_coll = rebin_th2(hRecs["hEffRecOtherColl"], BINNING, ETA_BINS, "hEffRecOtherColl_rebin")
 
-    h_rec_nonprim = rebin_th2(hRecs["hEffRecSec"], BINNING, ETA_BINS, "hEffRecNonPrim_rebin")
-    h_rec_nonprim.Add(rebin_th2(hRecs["hEffRecOtherColl"], BINNING, ETA_BINS, "hEffRecOtherColl_rebin"))
-    h_rec_nonprim.Add(rebin_th2(hRecs["hEffRecFake"], BINNING, ETA_BINS, "hEffRecFake_rebin"))
+    h_rec_nonprim = h_rec_sec.Clone("hEffRecNonPrim_rebin")
+    h_rec_nonprim.SetDirectory(0)
+    h_rec_nonprim.Add(h_rec_other_coll)
+
+    h_rec_all = h_rec_prim.Clone("hEffRecAll_rebin")
+    h_rec_all.SetDirectory(0)
+    h_rec_all.Add(h_rec_nonprim)
 
     ix_lo = h_gen_prim.GetXaxis().FindFixBin(x_range[0] + 1e-6)
     ix_hi = h_gen_prim.GetXaxis().FindFixBin(x_range[1] - 1e-6)
@@ -750,7 +756,7 @@ def compute_eff_map(inputs: list[str], outdir: Path, cfg: dict) -> Path:
             z_range=tuple(cfg.get("eff_all_z", (0.0, 1.05))),
             pt_symbol="#it{p}_{T}",
             y_title_1d="Efficiency",
-            y_range_1d=tuple(cfg.get("eff_all_y1d", (0.0, 1.2))),
+            y_range_1d=cfg.get("eff_all_y1d", (0.0, 1.2)),
             titles_1d=(
                 "Efficiency (rec. all / gen. prim.) vs #it{p}_{T}",
                 "Efficiency (rec. all / gen. prim.) vs #eta",
@@ -774,7 +780,7 @@ def compute_eff_map(inputs: list[str], outdir: Path, cfg: dict) -> Path:
             z_range=tuple(cfg.get("eff_prim_z", (0.0, 1.05))),
             pt_symbol="#it{p}_{T}",
             y_title_1d="Primary efficiency",
-            y_range_1d=tuple(cfg.get("eff_prim_y1d", (0.0, 1.2))),
+            y_range_1d=cfg.get("eff_prim_y1d", (0.0, 1.2)),
             titles_1d=(
                 "Primary efficiency (rec. prim. / gen. prim.) vs #it{p}_{T}",
                 "Primary efficiency (rec. prim. / gen. prim.) vs #eta",
@@ -798,7 +804,7 @@ def compute_eff_map(inputs: list[str], outdir: Path, cfg: dict) -> Path:
             z_range=tuple(cfg.get("eff_prim_genpt_z", (0.0, 1.05))),
             pt_symbol="#it{p}_{T}^{gen}",
             y_title_1d="MC-truth efficiency",
-            y_range_1d=tuple(cfg.get("eff_prim_genpt_y1d", (0.0, 1.2))),
+            y_range_1d=cfg.get("eff_prim_genpt_y1d", (0.0, 1.2)),
             titles_1d=(
                 "MC-truth primary efficiency vs #it{p}_{T}^{gen}",
                 "MC-truth primary efficiency vs #eta",
@@ -822,6 +828,7 @@ def compute_eff_map(inputs: list[str], outdir: Path, cfg: dict) -> Path:
             z_range=tuple(cfg.get("purity_z", (0.0, 1.01))),
             pt_symbol="#it{p}_{T}^{rec}",
             y_title_1d="Primary purity",
+            y_range_1d=cfg.get("purity_y1d", (0.0, 1.2)),
             titles_1d=(
                 "Primary track purity vs #it{p}_{T}^{rec}",
                 "Primary track purity vs #eta",
@@ -845,6 +852,7 @@ def compute_eff_map(inputs: list[str], outdir: Path, cfg: dict) -> Path:
             z_range=tuple(cfg.get("non_prim_frac_z", (0.0, 1.01))),
             pt_symbol="#it{p}_{T}^{rec}",
             y_title_1d="Non-primary fraction",
+            y_range_1d=cfg.get("non_prim_frac_y1d", (0.0, 1.2)),
             titles_1d=(
                 "Non-primary track fraction vs #it{p}_{T}^{rec}",
                 "Non-primary track fraction vs #eta",
@@ -868,6 +876,7 @@ def compute_eff_map(inputs: list[str], outdir: Path, cfg: dict) -> Path:
             z_range=tuple(cfg.get("pt_migration_z", (0.80, 1.20))),
             pt_symbol="#it{p}_{T}",
             y_title_1d="#it{N}(#it{p}_{T}^{rec}) / #it{N}(#it{p}_{T}^{gen})",
+            y_range_1d=cfg.get("pt_migration_y1d", (0.0, 1.2)),
             titles_1d=(
                 "#it{p}_{T} migration (rec. primary) vs #it{p}_{T}",
                 "#it{p}_{T} migration (rec. primary) vs #eta",
@@ -891,6 +900,7 @@ def compute_eff_map(inputs: list[str], outdir: Path, cfg: dict) -> Path:
             z_range=tuple(cfg.get("evt_bias_z", (0.90, 1.10))),
             pt_symbol="#it{p}_{T}^{gen}",
             y_title_1d="#it{R}",
+            y_range_1d=cfg.get("evt_bias_y1d", (0.0, 1.2)),
             titles_1d=(
                 "Event-selection bias (gen. primary) vs #it{p}_{T}^{gen}",
                 "Event-selection bias (gen. primary) vs #eta",
@@ -1007,7 +1017,7 @@ def compute_eff_map(inputs: list[str], outdir: Path, cfg: dict) -> Path:
                     summary_png_dir / f"trk_{tag}_1d.png",
                     canvas_name=f"c_trk_{tag}_1d",
                     x_range=x_range,
-                    y_range=spec.get("y_range_1d", None),
+                    y_range=tuple(spec["y_range_1d"]) if spec.get("y_range_1d") is not None else None,
                     pt_symbol=spec["pt_symbol"],
                     y_title=spec["y_title_1d"],
                     titles=spec["titles_1d"],

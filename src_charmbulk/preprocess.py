@@ -21,17 +21,12 @@ HEAVY_TASKS_PER_CHILD = 1      # Recycle heavy workers after every file (~2-3s t
 LIGHT_TASKS_PER_CHILD = 32     # Recycle light workers every N small files to amortize ROOT import
 
 
-def _sparse_target(name, particle):
-    """Map a configured sparse name to its preprocess target directory name."""
-    return 'bulk' if name == 'Bulk' else get_sparse_spec(name, particle).datatype.lower()
-
-
 def _config_targets(config):
     """Return ordered unique target names declared in ``preprocess.inputs``."""
     particle = config.get('Dmeson', 'Dzero')
     inputs = (config.get('preprocess') or {}).get('inputs') or []
     return list(dict.fromkeys(
-        _sparse_target(name, particle)
+        get_sparse_spec(name, particle).prep
         for input_cfg in inputs
         for name in input_cfg['sparses']
     ))
@@ -47,7 +42,7 @@ def _collect_jobs(config, staging_dir):
     task_args, target_inputs = [], {}
     for input_index, input_cfg in enumerate(inputs):
         files = list_files(input_cfg['files'], suffix='.root')
-        targets = list(dict.fromkeys(_sparse_target(name, particle) for name in input_cfg['sparses']))
+        targets = list(dict.fromkeys(get_sparse_spec(name, particle).prep for name in input_cfg['sparses']))
         for target in targets:
             target_inputs.setdefault(target, []).extend(files)
         for file_index, filename in enumerate(files):

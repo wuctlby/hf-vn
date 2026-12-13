@@ -21,7 +21,7 @@ upload:
     enabled: false
     dataset: "LHC25k4b"
     ccdb_path: "test"
-    object_name: "hEffPrimWeights"
+    object_name: "hEffAllWeights"
     runinfo_path: "/home/wuct/ALICE/reps/hf-vn-dev/dev-v0pT/src_charmbulk/deps/datasets/runinfo_2023_pass4.txt"
     input_path: "/home/wuct/MetaData/MC/PbPb/v0pT/25k4b/train_822359/weights/all"
     mode: "all"
@@ -41,10 +41,10 @@ upload:
 
 ##### DONE, do not modify if possible #####
   - <<: *defaults
-    enabled: false
+    enabled: true
     dataset: "LHC26h11eff"
     ccdb_path: "test"
-    object_name: "hEffPrimWeights"
+    object_name: "hEffAllWeights"
     runinfo_path: "/home/wuct/ALICE/reps/hf-vn-dev/dev-v0pT/src_charmbulk/deps/datasets/runinfo_2025_pass1.txt"
     input_path: "/home/wuct/MetaData/MC/PbPb/v0pT/26h11eff/train_822370/weights/all"
     mode: "all"

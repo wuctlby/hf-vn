@@ -1,0 +1,63 @@
+defaults: &defaults
+  enabled: false
+  particle: "Dzero"             # Dzero | Dplus | Ds
+  mc_inputs: []                 # raw O2 ROOT files or directories (all accumulated via list_files)
+  selections:
+    - centrality: [30, 40]
+    # - axis_ranges: {Y: [-0.8, 0.8]}
+  outdir: "./weights"
+  plots: true
+  pt: &pt_defaults
+    enabled: true
+    rebin: 1
+    smooth: 100                 # 0 = off; >0 calls TH1::Smooth(n, "R") over supported bins only
+    beauty_specie: "B"          # null = prompt only | "B" = inclusive B | "BsBmix" (Ds + FlagBHad only)
+    pre_weights: []             # optional [{axis: NPvContr, file: ..., hist: ...}]
+    model:
+      name: "fonll"             # base pp reference directory name in pt_weights.root
+      prompt: ""                # prompt charm FONLL (.root or .txt)
+      nonprompt: ""             # B-hadron FONLL (.root or .txt); required when beauty_specie is set
+      raa: {}                   # {} = base pp model only; else {TAMU: {prediction: yCent, prompt: ..., nonprompt: ..., bs: ...}}
+
+weights:
+  # --- Template: Pb-Pb 30-40% D0 (FONLL 5.5 TeV .root x TAMU) ---
+  - <<: *defaults
+    enabled: false
+    particle: "Dzero"
+    mc_inputs:
+      - "/home/wuct/MetaData/DATA/PbPb/2023/pass4/charmbulk/flook_full/mc"
+    selections:
+      - centrality: [30, 40]
+    outdir: "/home/wuct/ALICE/reps/hf-vn-dev/dev-v0pT/validation/flook/eff_weights/Dzero_3040"
+    pt:
+      <<: *pt_defaults
+      model:
+        name: "fonll"
+        prompt: "/home/wuct/ALICE/reps/hf-vn-dev/dev-v0pT/ptweights/models/fonll/fonll_pythia_beautyFFee_charmhadrons_5dot5tev_y0dot5.root"
+        nonprompt: "/home/wuct/ALICE/reps/hf-vn-dev/dev-v0pT/ptweights/models/fonll/fonll_pythia_beautyFFee_charmhadrons_5dot5tev_y0dot5.root"
+        raa:
+          TAMU:
+            prediction: "yCent"
+            prompt: "/home/wuct/ALICE/reps/hf-vn-dev/dev-v0pT/ptweights/models/tamu/Dzero/RAA_TAMU_Dzero_k3050.txt"
+            nonprompt: "/home/wuct/ALICE/reps/hf-vn-dev/dev-v0pT/ptweights/models/tamu/B/RAA_TAMU_B_k3050.txt"
+
+  # --- Template: FONLL 5.36 TeV .txt x Langevin ---
+  - <<: *defaults
+    enabled: false
+    particle: "Dzero"
+    mc_inputs:
+      - "/home/wuct/MetaData/DATA/PbPb/2023/pass4/charmbulk/flook_full/mc"
+    selections:
+      - centrality: [30, 40]
+    outdir: "/home/wuct/ALICE/reps/hf-vn-dev/dev-v0pT/validation/flook/eff_weights/Dzero_langevin"
+    pt:
+      <<: *pt_defaults
+      model:
+        name: "fonll"
+        prompt: "/home/wuct/ALICE/reps/hf-vn-dev/dev-v0pT/ptweights/models/langevin/Dzero/FONLL_D_pp5.36_y05.txt"
+        nonprompt: "/home/wuct/ALICE/reps/hf-vn-dev/dev-v0pT/ptweights/models/langevin/B/FONLL_B_pp5.36_y05.txt"
+        raa:
+          Langevin:
+            prediction: "yCent"
+            prompt: "/home/wuct/ALICE/reps/hf-vn-dev/dev-v0pT/ptweights/models/langevin/Dzero/Langevin_D0_6.5TeV_OO_010.txt"
+            nonprompt: "/home/wuct/ALICE/reps/hf-vn-dev/dev-v0pT/ptweights/models/langevin/B/Langevin_B0_6.5TeV_OO_010.txt"

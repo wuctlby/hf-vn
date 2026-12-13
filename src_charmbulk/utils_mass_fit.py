@@ -1,8 +1,10 @@
+import ROOT
+# Initialize ROOT/Cling (and its libzstd) before flarefly/TensorFlow loads bundled ZSTD symbols.
+ROOT.gROOT.SetBatch(True)
+
 import numpy as np
 from flarefly import F2MassFitter
 from flarefly.data_handler import DataHandler
-
-import ROOT
 
 from utils_label import DECAY_CHANNELS
 from utils_log import logger

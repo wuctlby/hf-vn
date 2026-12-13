@@ -9,6 +9,7 @@ from utils_common import (
     run_directory,
     write_object,
 )
+from utils_data_model import get_sparse_spec
 from utils_label import SIDES
 from utils_list import list_files
 from utils_thn import (
@@ -41,21 +42,21 @@ def load_sparse(config, process, name, pt_index=None, cuts=None):
     """
     particle = config.get('Dmeson', 'Dzero')
     n_pt_bins = len(config['ptbins']) - 1
-    is_bulk = name == 'Bulk'
+    spec = get_sparse_spec(name, particle)
+    is_bulk = 'Pt' not in spec.raw_axes
     low, high = (None, None) if is_bulk else config['ptbins'][pt_index:pt_index + 2]
     preprocessed = bool(process.get('preprocessed', False))
 
     # Resolve (filename, input_selections) pairs upfront
     if preprocessed:
-        target = 'bulk' if is_bulk else 'data'
-        files = preprocessed_files(config, target, pt_range=None if is_bulk else (low, high), cuts=cuts)
+        files = preprocessed_files(config, spec.prep, pt_range=None if is_bulk else (low, high), cuts=cuts)
         items = [(filename, None) for filename in files]
     else:
         if process.get('files'):
             inputs = [dict(files=process['files'], selections=process.get('input_selections'))]
         else:
             inputs = [entry for entry in config['preprocess']['inputs'] if name in entry['sparses']]
-            if not inputs and is_bulk:  # bulk shares the candidate AnalysisResults file
+            if not inputs and name == 'Bulk':  # bulk shares the candidate AnalysisResults file
                 inputs = [entry for entry in config['preprocess']['inputs'] if 'CharmBulk' in entry['sparses']]
         if not inputs:
             raise ValueError(f'No {name} input configured')
@@ -76,8 +77,6 @@ def load_sparse(config, process, name, pt_index=None, cuts=None):
                 raise OSError(f'Cannot open ROOT file: {filename}')
             try:
                 sparse, axes = get_sparse(ar_file, name=name, particle=particle, preprocessed=preprocessed)
-                if not isinstance(sparse, dict):
-                    ROOT.SetOwnership(sparse, True)
             finally:
                 ar_file.Close()
 
@@ -113,53 +112,40 @@ def proj_data(config, process, cutset, output):
             write_object(output, label, hist, hist_name)
 
 
+def _mean_pt_axes(config):
+    """Return the candidate-side, opposite-side and quantile axes for A and B."""
+    diagnostic = config.get('diagnostic_same_side_binning', False)
+    if type(diagnostic) is not bool:
+        raise ValueError('diagnostic_same_side_binning must be a YAML boolean')
+    same = ('MeanPtA', 'MeanPtB')
+    opposite = ('MeanPtB', 'MeanPtA')
+    return same, opposite, same if diagnostic else opposite
+
+
 def proj_data_charmbulk(config, process, cutset, output):
     """Project candidate mass, pT and opposite-side mean pT for each side/range."""
     n_pt_bins = len(config['ptbins']) - 1
     sels = pack_selections(process.get('selections'))
     side_ranges = sels['y_ranges']
     mean_edges = mean_pt_bins(config)
-    if len(side_ranges) != 2:
-        raise ValueError('Charm-bulk data requires two y_ranges')
+    if len(side_ranges) != 2 or not (side_ranges[0][0] < side_ranges[0][1] <= 0
+                                     <= side_ranges[1][0] < side_ranges[1][1]):
+        raise ValueError('Charm-bulk y_ranges must specify negative eta for A and positive eta for B')
 
-    # for index, (low, high) in enumerate(zip(config['ptbins'][:-1], config['ptbins'][1:])):
-    #     label = bin_label(low, high)
-    #     store = {}
-    #     for sparse, axes in load_sparse(config, process, 'CharmBulk', index):
-    #         set_range(sparse, axes, 'Pt', [low, high])
-    #         apply_selections(sparse, axes, sels, index, n_pt_bins)
-    #         apply_cutset(sparse, axes, cutset, index)
-
-    #         for side_index, side in enumerate(SIDES):
-    #             same = ('MeanPtA', 'MeanPtB')[side_index]
-    #             opposite = ('MeanPtB', 'MeanPtA')[side_index]
-    #             for mean_low, mean_high in zip(mean_edges[:-1], mean_edges[1:]):
-    #                 subdir = f'{label}/{side}/{bin_label(mean_low, mean_high, 100)}'
-    #                 with preserve_ranges(sparse):
-    #                     set_range(sparse, axes, 'Eta', side_ranges[side_index])
-    #                     set_range(sparse, axes, same, [mean_low, mean_high])
-    #                     _accumulate_hist(store, (subdir, 'hMassData'), sparse.Projection(axes['Mass'], 'E'))
-    #                     _accumulate_hist(store, (subdir, 'hPtData'), sparse.Projection(axes['Pt'], 'E'))
-    #                     _accumulate_hist(store, (subdir, 'hMeanPtOpposite'), sparse.Projection(axes[opposite], 'E'))
-    #     for (subdir, hist_name), hist in store.items():
-    #         write_object(output, subdir, hist, hist_name)
-
-# build side x meanPt bins scenarios
+    _, opposite, quantile = _mean_pt_axes(config)
     scenarios, rel_dirs = [], []
     for side_index, side in enumerate(SIDES):
-        same = ('MeanPtA', 'MeanPtB')[side_index]
-        opposite = ('MeanPtB', 'MeanPtA')[side_index]
         for mean_low, mean_high in zip(mean_edges[:-1], mean_edges[1:]):
             rel_dirs.append(f'{side}/{bin_label(mean_low, mean_high, 100)}')
             scenarios.append({
                 'sels': {
                     'Eta': side_ranges[side_index],
-                    same: [mean_low, mean_high],
+                    quantile[side_index]: [mean_low, mean_high],
                 },
                 'proj_vars': {
                     'hMassData': 'Mass',
                     'hPtData': 'Pt',
-                    'hMeanPtOpposite': opposite,
+                    'hMeanPtOpposite': opposite[side_index],
                 },
             })
 
@@ -204,9 +190,11 @@ def proj_data_bulk(config, process):
     sels = pack_selections(process.get('selections'))
     mean_edges = mean_pt_bins(config)
 
-    range_axes = process.get('range_axes', ['MeanPtA', 'MeanPtB'])
-    mean_axes = process.get('mean_axes', ['MeanPtB', 'MeanPtA'])
-    track_axes = process.get('track_axes', ['NTracksB', 'NTracksA'])
+    same_axes, mean_axes, range_axes = _mean_pt_axes(config)
+    track_axes = ('NTracksB', 'NTracksA')
+    for key, expected in (('range_axes', range_axes), ('mean_axes', mean_axes), ('track_axes', track_axes)):
+        if key in process and tuple(process[key]) != expected:
+            raise ValueError(f'{key} must match {expected} for the configured charm-bulk side pairing')
     n_pt_bins = len(config['ptbins']) - 1
 
     store = {}
@@ -222,20 +210,20 @@ def proj_data_bulk(config, process):
                 subdir = f'{side}/{bin_label(low, high, 100)}'
                 with preserve_ranges(sparse):
                     set_range(sparse, axes, selection_axis, [low, high])
-                    # ROOT two-axis projection takes (Y, X): X = mean pT, Y = NTracks.
+                    # Select identical ordinary bins for the two projections used in the covariance.
+                    for variable in (same_axes[index], mean_axis, track_axis):
+                        axis = sparse.GetAxis(axes[variable])
+                        axis.SetRange(max(1, axis.GetFirst()), min(axis.GetNbins(), axis.GetLast()))
+                    # ROOT takes (Y, X), with opposite-side mean pT on X.
                     _accumulate_hist(
                         store,
                         (subdir, 'hMeanPtVsNTrk'),
                         sparse.Projection(axes[track_axis], axes[mean_axis], 'E'),
                     )
-                    # Project the same-side mean pT over the identical mean/track cells.
-                    for variable in (mean_axis, track_axis):
-                        axis = sparse.GetAxis(axes[variable])
-                        axis.SetRange(max(1, axis.GetFirst()), min(axis.GetNbins(), axis.GetLast()))
                     _accumulate_hist(
                         store,
                         (subdir, 'hMeanPtSame'),
-                        sparse.Projection(axes[selection_axis], 'E'),
+                        sparse.Projection(axes[same_axes[index]], 'E'),
                     )
 
         # Full-sample MeanPtA x MeanPtB joint for the exact global sigma

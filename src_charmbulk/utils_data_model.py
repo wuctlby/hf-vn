@@ -1,51 +1,55 @@
-"""Declarative multi-particle raw -> derived sparse model; no ROOT objects or file access."""
+"""Declarative multi-particle raw -> preprocessed sparse model; no ROOT objects or file access."""
 
 from dataclasses import dataclass, field
 
 # ── 1. Schema ────────────────────────────────────────────────────────────────
 
-DATATYPES = frozenset({'DATA', 'MC'})
+PREP_TARGETS = frozenset({'data', 'bulk', 'mc'})
 
 
 @dataclass(frozen=True)
 class SparseSpec:
-    """One sparse type: where to find it raw, and how to derive its outputs.
+    """One sparse type: where to find it raw, and how to build its preprocessed outputs.
 
     Every spec is constructed at module import time, so ``__post_init__`` also acts
-    as the import-time self-check (all derived axes and category cuts must exist in
-    ``raw_axes``).
+    as the import-time self-check (all preprocessed axes and category cuts must
+    exist in ``raw_axes``).
     """
 
-    datatype: str                                    # 'DATA' or 'MC'
-    raw_paths: tuple[str, ...]                       # ROOT paths probed in order
-    raw_axes: tuple[str, ...]                        # baseline raw axis order
-    derived: dict[str, tuple[str, tuple[str, ...]]]  # key -> (ROOT path, derived axes)
+    prep: str                                             # 'data' | 'bulk' | 'mc' (subdir under preprocess/)
+    raw_paths: tuple[str, ...]                            # ROOT paths probed in order
+    raw_axes: tuple[str, ...]                             # baseline raw axis order
+    preprocessed: dict[str, tuple[str, tuple[str, ...]]]  # key -> (ROOT path, preprocessed axes)
     category_cuts: dict[str, tuple[int, int]] = field(default_factory=dict)
-    auto_resolve: bool = False                       # True: adopt title-resolved indices (MC)
+    auto_resolve: bool = False                            # True: adopt title-resolved indices (MC)
+    pinned_axes: tuple[str, ...] = ()                     # axes always taken from raw_axes when auto_resolve=True
 
     def __post_init__(self):
-        if self.datatype not in DATATYPES:
-            raise ValueError(f'Invalid datatype {self.datatype!r}; expected one of {sorted(DATATYPES)}')
+        if self.prep not in PREP_TARGETS:
+            raise ValueError(f'Invalid prep {self.prep!r}; expected one of {sorted(PREP_TARGETS)}')
         if not self.raw_paths:
-            raise ValueError(f'{self.datatype} sparse spec has no raw_paths')
+            raise ValueError(f'{self.prep} sparse spec has no raw_paths')
+        for path in self.raw_paths:
+            if '/' not in path or any(not seg or seg.strip() != seg or seg == '..' for seg in path.split('/')):
+                raise ValueError(f'raw_paths entry {path!r} is not a clean <directory>/<object> path')
         if not self.raw_axes:
-            raise ValueError(f'{self.datatype} sparse spec has no raw_axes')
+            raise ValueError(f'{self.prep} sparse spec has no raw_axes')
         if len(set(self.raw_axes)) != len(self.raw_axes):
             raise ValueError(f'Duplicate raw_axes: {self.raw_axes}')
-        if not self.derived:
-            raise ValueError(f'{self.datatype} sparse spec has no derived outputs')
+        if not self.preprocessed:
+            raise ValueError(f'{self.prep} sparse spec has no preprocessed outputs')
 
         raw = set(self.raw_axes)
-        for key, (path, axes) in self.derived.items():
-            if not path or '/' not in path:
-                raise ValueError(f'derived[{key!r}] path {path!r} is not <directory>/<object>')
+        for key, (path, axes) in self.preprocessed.items():
+            if '/' not in path or any(not seg or seg.strip() != seg or seg == '..' for seg in path.split('/')):
+                raise ValueError(f'preprocessed[{key!r}] path {path!r} is not <directory>/<object>')
             if not axes:
-                raise ValueError(f'derived[{key!r}] has no axes')
+                raise ValueError(f'preprocessed[{key!r}] has no axes')
             if len(set(axes)) != len(axes):
-                raise ValueError(f'derived[{key!r}] repeats an axis: {axes}')
+                raise ValueError(f'preprocessed[{key!r}] repeats an axis: {axes}')
             missing = [axis for axis in axes if axis not in raw]
             if missing:
-                raise ValueError(f'derived[{key!r}] axes {missing} not in raw_axes')
+                raise ValueError(f'preprocessed[{key!r}] axes {missing} not in raw_axes')
 
         for variable, bounds in self.category_cuts.items():
             if variable not in raw:
@@ -56,31 +60,39 @@ class SparseSpec:
             if low > high:
                 raise ValueError(f'category_cuts[{variable!r}] has low > high: {bounds!r}')
 
+        if self.pinned_axes and not self.auto_resolve:
+            raise ValueError('pinned_axes requires auto_resolve=True')
+        if len(set(self.pinned_axes)) != len(self.pinned_axes):
+            raise ValueError(f'Duplicate pinned_axes: {self.pinned_axes}')
+        missing_pinned = [axis for axis in self.pinned_axes if axis not in raw]
+        if missing_pinned:
+            raise ValueError(f'pinned_axes {missing_pinned} not in raw_axes')
+
 
 # ── 2. Sparse Data Model (High-Frequency Config) ─────────────────────────────
 
 # Shared DATA sparses inherited by all particles unless overridden in PARTICLE_SPECS.
 COMMON_SPECS = {
     'CharmBulk': SparseSpec(
-        datatype='DATA',
+        prep='data',
         raw_paths=('hf-task-pt-fluc-charm-hadrons/hCharmBulkCorrelations',),
         raw_axes=(
             'Mass', 'Cent', 'Pt', 'Sign', 'ScoreBkg', 'ScoreFD', 'Eta',
-            'MeanPtA', 'MeanPtB', 'PtProduct', 'NTracksA', 'NTracksB',
+            'MeanPtA', 'MeanPtB', 'NTracksA', 'NTracksB',
         ),
-        derived={
+        preprocessed={
             'CharmBulk': (
                 'CharmBulk/hCharmBulk',
-                ('Mass', 'Cent', 'Pt', 'ScoreBkg', 'ScoreFD', 'Eta', 'MeanPtA', 'MeanPtB', 'PtProduct'),
+                ('Mass', 'Cent', 'Pt', 'ScoreBkg', 'ScoreFD', 'Eta', 'MeanPtA', 'MeanPtB'),
             ),
         },
         auto_resolve=False,
     ),
     'Bulk': SparseSpec(
-        datatype='DATA',
+        prep='bulk',
         raw_paths=('hf-task-pt-fluc-charm-hadrons/hMeanPtTrkAllColls',),
-        raw_axes=('Cent', 'MeanPtA', 'MeanPtB', 'PtProduct', 'NTracksA', 'NTracksB'),
-        derived={
+        raw_axes=('Cent', 'MeanPtA', 'MeanPtB', 'NTracksA', 'NTracksB'),
+        preprocessed={
             # Axis-tuple length decides the projection kind: 2 -> TH2, 3 -> THnSparse.
             'hMeanPtAxB': ('Bulk/hMeanPtAxB', ('MeanPtA', 'MeanPtB')),
             'a_side':     ('Bulk/hBulkA',     ('MeanPtA', 'MeanPtB', 'NTracksB')),
@@ -97,47 +109,62 @@ _D0_RECO_RAW_AXES = (
     'ScoreBkg', 'ScorePrompt', 'ScoreFD', 'Mass', 'Pt', 'Y', 'CandType',
     'PtBMoth', 'Origin', 'NPvContr', 'Cent', 'Occ', 'InteractionRate',
 )
-_D0_GEN_RAW_AXES = ('Pt', 'PtBMoth', 'Y', 'Origin', 'NPvContr', 'Cent')
+# _D0_GEN_RAW_AXES = ('Pt', 'PtBMoth', 'Y', 'Origin', 'NPvContr', 'Cent')
+_D0_GEN_RAW_AXES = (
+    'Pt', 'PtBMoth', 'Y', 'Origin', 'NPvContr', 'Cent',
+    'Occ', 'GenCent', 'RecoEventStatus',
+)
+
+# 2023 pass4 O2 D0 MC swapped the *titles* of axis 1 and axis 2 while keeping the actual
+# filled values as (ScoreBkg=0, ScorePrompt=1, ScoreFD=2) — identical to 2025 13-axis MC.
+_D0_RECO_PINNED_AXES = ('ScorePrompt', 'ScoreFD')
+
+# 2023 pass4 O2 D0 MC swapped the *titles* of axis 1 and axis 2 while keeping the actual
+# filled values as (ScoreBkg=0, ScorePrompt=1, ScoreFD=2) — identical to 2025 13-axis MC.
+_D0_RECO_PINNED_AXES = ('ScorePrompt', 'ScoreFD')
 
 PARTICLE_SPECS = {
     'Dzero': {
         'RecoPrompt': SparseSpec(
-            datatype='MC',
+            prep='mc',
             raw_paths=(_D0_RECO_PATH,),
             raw_axes=_D0_RECO_RAW_AXES,
-            derived={'RecoPrompt': ('RecoPrompt/hSparseRecoPrompt', ('ScoreBkg', 'ScoreFD', 'Mass', 'Pt', 'Y', 'Cent'))},
+            preprocessed={'RecoPrompt': ('RecoPrompt/hSparseRecoPrompt', ('ScoreBkg', 'ScoreFD', 'Mass', 'Pt', 'Y', 'Cent'))},
             category_cuts={'Origin': (2, 2), 'CandType': (1, 2)},
             auto_resolve=True,
+            pinned_axes=_D0_RECO_PINNED_AXES,
         ),
         'RecoFD': SparseSpec(
-            datatype='MC',
+            prep='mc',
             raw_paths=(_D0_RECO_PATH,),
             raw_axes=_D0_RECO_RAW_AXES,
-            derived={'RecoFD': ('RecoFD/hSparseRecoFD', ('ScoreBkg', 'ScoreFD', 'Mass', 'Pt', 'Y', 'PtBMoth', 'Cent'))},
+            preprocessed={'RecoFD': ('RecoFD/hSparseRecoFD', ('ScoreBkg', 'ScoreFD', 'Mass', 'Pt', 'Y', 'PtBMoth', 'Cent'))},
             category_cuts={'Origin': (3, 3), 'CandType': (1, 2)},
             auto_resolve=True,
+            pinned_axes=_D0_RECO_PINNED_AXES,
         ),
         'RecoRefl': SparseSpec(
-            datatype='MC',
+            prep='mc',
             raw_paths=(_D0_RECO_PATH,),
             raw_axes=_D0_RECO_RAW_AXES,
-            derived={'RecoRefl': ('RecoRefl/hSparseRecoRefl', ('ScoreBkg', 'ScoreFD', 'Mass', 'Pt', 'Y', 'Cent'))},
+            preprocessed={'RecoRefl': ('RecoRefl/hSparseRecoRefl', ('ScoreBkg', 'ScoreFD', 'Mass', 'Pt', 'Y', 'Cent'))},
             category_cuts={'CandType': (3, 4)},
             auto_resolve=True,
+            pinned_axes=_D0_RECO_PINNED_AXES,
         ),
         'GenPrompt': SparseSpec(
-            datatype='MC',
+            prep='mc',
             raw_paths=(_D0_GEN_PATH,),
             raw_axes=_D0_GEN_RAW_AXES,
-            derived={'GenPrompt': ('GenPrompt/hSparseGenPrompt', ('Pt', 'Y', 'Cent'))},
+            preprocessed={'GenPrompt': ('GenPrompt/hSparseGenPrompt', ('Pt', 'Y', 'Cent'))},
             category_cuts={'Origin': (2, 2)},
             auto_resolve=True,
         ),
         'GenFD': SparseSpec(
-            datatype='MC',
+            prep='mc',
             raw_paths=(_D0_GEN_PATH,),
             raw_axes=_D0_GEN_RAW_AXES,
-            derived={'GenFD': ('GenFD/hSparseGenFD', ('Pt', 'PtBMoth', 'Y', 'Cent'))},
+            preprocessed={'GenFD': ('GenFD/hSparseGenFD', ('Pt', 'PtBMoth', 'Y', 'Cent'))},
             category_cuts={'Origin': (3, 3)},
             auto_resolve=True,
         ),
@@ -145,31 +172,31 @@ PARTICLE_SPECS = {
     # D+ / Ds store Prompt and FD as separate objects, so category_cuts stay empty.
     'Dplus': {
         'RecoPrompt': SparseSpec(
-            datatype='MC',
+            prep='mc',
             raw_paths=('hf-task-dplus/hSparseMassPrompt',),
             raw_axes=('Mass', 'Pt', 'ScoreBkg', 'ScorePrompt', 'ScoreFD', 'Cent', 'Occ'),
-            derived={'RecoPrompt': ('RecoPrompt/hSparseRecoPrompt', ('ScoreBkg', 'ScoreFD', 'Mass', 'Pt', 'Cent'))},
+            preprocessed={'RecoPrompt': ('RecoPrompt/hSparseRecoPrompt', ('ScoreBkg', 'ScoreFD', 'Mass', 'Pt', 'Cent'))},
             auto_resolve=True,
         ),
         'RecoFD': SparseSpec(
-            datatype='MC',
+            prep='mc',
             raw_paths=('hf-task-dplus/hSparseMassFD',),
             raw_axes=('Mass', 'Pt', 'ScoreBkg', 'ScorePrompt', 'ScoreFD', 'Cent', 'PtBMoth', 'FlagBHad'),
-            derived={'RecoFD': ('RecoFD/hSparseRecoFD', ('ScoreBkg', 'ScoreFD', 'Mass', 'Pt', 'PtBMoth', 'Cent'))},
+            preprocessed={'RecoFD': ('RecoFD/hSparseRecoFD', ('ScoreBkg', 'ScoreFD', 'Mass', 'Pt', 'PtBMoth', 'Cent'))},
             auto_resolve=True,
         ),
         'GenPrompt': SparseSpec(
-            datatype='MC',
+            prep='mc',
             raw_paths=('hf-task-dplus/hSparseMassGenPrompt',),
             raw_axes=('Pt', 'Y', 'Cent', 'Occ'),
-            derived={'GenPrompt': ('GenPrompt/hSparseGenPrompt', ('Pt', 'Y', 'Cent'))},
+            preprocessed={'GenPrompt': ('GenPrompt/hSparseGenPrompt', ('Pt', 'Y', 'Cent'))},
             auto_resolve=True,
         ),
         'GenFD': SparseSpec(
-            datatype='MC',
+            prep='mc',
             raw_paths=('hf-task-dplus/hSparseMassGenFD',),
             raw_axes=('Pt', 'Y', 'Cent', 'PtBMoth', 'FlagBHad'),
-            derived={'GenFD': ('GenFD/hSparseGenFD', ('Pt', 'Y', 'Cent', 'PtBMoth'))},
+            preprocessed={'GenFD': ('GenFD/hSparseGenFD', ('Pt', 'Y', 'Cent', 'PtBMoth'))},
             auto_resolve=True,
         ),
     },
@@ -177,31 +204,31 @@ PARTICLE_SPECS = {
     # against real O2 output before relying on them in production.
     'Ds': {
         'RecoPrompt': SparseSpec(
-            datatype='MC',
+            prep='mc',
             raw_paths=('hf-task-ds/MC/Ds/Prompt/hSparseMass',),
             raw_axes=('Mass', 'Pt', 'Cent', 'ScoreBkg', 'ScorePrompt', 'ScoreFD', 'NPvContr'),
-            derived={'RecoPrompt': ('RecoPrompt/hSparseRecoPrompt', ('ScoreBkg', 'ScoreFD', 'Mass', 'Pt', 'Cent'))},
+            preprocessed={'RecoPrompt': ('RecoPrompt/hSparseRecoPrompt', ('ScoreBkg', 'ScoreFD', 'Mass', 'Pt', 'Cent'))},
             auto_resolve=True,
         ),
         'RecoFD': SparseSpec(
-            datatype='MC',
+            prep='mc',
             raw_paths=('hf-task-ds/MC/Ds/NonPrompt/hSparseMass',),
             raw_axes=('Mass', 'Pt', 'Cent', 'ScoreBkg', 'ScorePrompt', 'ScoreFD', 'NPvContr', 'PtBMoth', 'FlagBHad'),
-            derived={'RecoFD': ('RecoFD/hSparseRecoFD', ('ScoreBkg', 'ScoreFD', 'Mass', 'Pt', 'PtBMoth', 'Cent'))},
+            preprocessed={'RecoFD': ('RecoFD/hSparseRecoFD', ('ScoreBkg', 'ScoreFD', 'Mass', 'Pt', 'PtBMoth', 'Cent'))},
             auto_resolve=True,
         ),
         'GenPrompt': SparseSpec(
-            datatype='MC',
+            prep='mc',
             raw_paths=('hf-task-ds/MC/Ds/Prompt/hSparseGen',),
             raw_axes=('Pt', 'Y', 'NPvContr', 'Cent'),
-            derived={'GenPrompt': ('GenPrompt/hSparseGenPrompt', ('Pt', 'Y', 'Cent'))},
+            preprocessed={'GenPrompt': ('GenPrompt/hSparseGenPrompt', ('Pt', 'Y', 'Cent'))},
             auto_resolve=True,
         ),
         'GenFD': SparseSpec(
-            datatype='MC',
+            prep='mc',
             raw_paths=('hf-task-ds/MC/Ds/NonPrompt/hSparseGen',),
             raw_axes=('Pt', 'Y', 'NPvContr', 'Cent', 'PtBMoth', 'FlagBHad'),
-            derived={'GenFD': ('GenFD/hSparseGenFD', ('Pt', 'Y', 'Cent', 'PtBMoth'))},
+            preprocessed={'GenFD': ('GenFD/hSparseGenFD', ('Pt', 'Y', 'Cent', 'PtBMoth'))},
             auto_resolve=True,
         ),
     },
@@ -210,9 +237,10 @@ PARTICLE_SPECS = {
 
 # ── 3. Title-Matching & Alias Rules (Medium-Frequency Config) ────────────────
 
-# Ordered (lowercase-substring, variable-name) rules. More specific substrings come
-# first so e.g. 'non-prompt' wins over 'prompt', '#it{p}_{T}^{B}' (PtBMoth) and
-# product/subevent titles win over '#it{p}_{T}' (Pt).
+# The ORDER of this list is part of the contract: the first matching substring wins, so
+# more specific substrings must come first — 'non-prompt' before 'prompt',
+# '#it{p}_{T}^{B}' (PtBMoth) and ' * ' (PtProduct) before '#it{p}_{T}' (Pt).
+# Do not reorder without re-checking every spec's title resolution.
 AXIS_TITLE_RULES = [
     ('non-prompt', 'ScoreFD'),
     ('prompt', 'ScorePrompt'),
@@ -222,20 +250,26 @@ AXIS_TITLE_RULES = [
     ('p}_{t}^{b}', 'PtBMoth'),
     (' * ', 'PtProduct'),
     ('mean pt of tracks in subevent a', 'MeanPtA'),
+    ('mean #it{p}_{t} of tracks in subevent a', 'MeanPtA'),
     ('mean pt of tracks in subevent b', 'MeanPtB'),
+    ('mean #it{p}_{t} of tracks in subevent b', 'MeanPtB'),
     ('n_{tracks} in subevent a', 'NTracksA'),
+    ('n_{trks} in subevent a', 'NTracksA'),
     ('n_{tracks} in subevent b', 'NTracksB'),
+    ('n_{trks} in subevent b', 'NTracksB'),
     ('p}_{t}', 'Pt'),
     ('d0 type', 'CandType'),
     ('origin', 'Origin'),
+    ('generated centrality', 'GenCent'),
     ('centrality', 'Cent'),
     ('pv contributor', 'NPvContr'),
     ('occupancy', 'Occ'),
     ('interaction rate', 'InteractionRate'),
+    ('reco event status', 'RecoEventStatus'),
 ]
 
 # Exact (stripped, lowercase) titles that must not match as substrings.
-AXIS_EXACT_TITLES = {'y': 'Y', 'eta': 'Eta'}
+AXIS_EXACT_TITLES = {'y': 'Y', 'eta': 'Eta', 'sign': 'Sign'}
 
 # Axes whose title disagreement with ``raw_axes`` is treated as a hard error on DATA.
 CORE_AXES = frozenset({
@@ -265,6 +299,8 @@ def normalize_particle(particle):
 
 def get_sparse_spec(name, particle='Dzero'):
     """Return the SparseSpec for ``name`` and ``particle`` (particle overrides common)."""
+    if not isinstance(name, str):
+        raise TypeError(f'Sparse name must be a string, got {type(name).__name__}: {name!r}')
     species = normalize_particle(particle)
     spec = PARTICLE_SPECS.get(species, {}).get(name)
     if spec is None:

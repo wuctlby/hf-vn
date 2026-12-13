@@ -53,7 +53,7 @@ datasets:
 # ===LHC25k4b ===================================================================================================
 # ===+++++++++===================================================================================================
   - <<: *defaults
-    enabled: true
+    enabled: false
     dataset: "LHC25k4b"
     mode: "all"
     runs: [544013, 544028, 544032, 544091, 544095, 544098, 544116, 544121, 544122, 544123, 
@@ -71,12 +71,12 @@ datasets:
     input:
       - "/home/wuct/MetaData/MC/PbPb/v0pT/25k4b/train_822359/eff_map"
     outdir: "/home/wuct/MetaData/MC/PbPb/v0pT/25k4b/train_822359/weights/all"
-    eff_all_z: [0.0, 10]
-    eff_all_y1d: [0.0, 10]
+    # eff_all_z: [0.0, 10]
+    # eff_all_y1d: [0.0, 10]
     pt_migration_y1d: [0.9, 1.1]
 
   - <<: *defaults
-    enabled: true
+    enabled: false
     dataset: "LHC25k4b"
     mode: "group"
     runs: [
@@ -97,12 +97,12 @@ datasets:
     input:
       - "/home/wuct/MetaData/MC/PbPb/v0pT/25k4b/train_822359/eff_map"
     outdir: "/home/wuct/MetaData/MC/PbPb/v0pT/25k4b/train_822359/weights/group"
-    eff_all_z: [0.0, 10]
-    eff_all_y1d: [0.0, 10]
+    # eff_all_z: [0.0, 10]
+    # eff_all_y1d: [0.0, 10]
     pt_migration_y1d: [0.9, 1.1]
 
   - <<: *defaults
-    enabled: true
+    enabled: false
     dataset: "LHC25k4b"
     mode: "run_by_run"
     runs: [544013, 544028, 544032, 544091, 544095, 544098, 544116, 544121, 544122, 544123, 
@@ -120,8 +120,8 @@ datasets:
     input:
       - "/home/wuct/MetaData/MC/PbPb/v0pT/25k4b/train_822359/eff_map"
     outdir: "/home/wuct/MetaData/MC/PbPb/v0pT/25k4b/train_822359/weights/run_by_run"
-    eff_all_z: [0.0, 10]
-    eff_all_y1d: [0.0, 10]
+    # eff_all_z: [0.0, 10]
+    # eff_all_y1d: [0.0, 10]
     pt_migration_y1d: [0.9, 1.1]
 # ===+++++++++===================================================================================================
 # ===LHC25k4b ===================================================================================================
@@ -148,12 +148,12 @@ datasets:
     input:
       - "/home/wuct/MetaData/MC/PbPb/v0pT/26h11eff/train_822370/eff_map"
     outdir: "/home/wuct/MetaData/MC/PbPb/v0pT/26h11eff/train_822370/weights/all"
-    eff_all_z: [0.0, 10]
-    eff_all_y1d: [0.0, 10]
+    # eff_all_z: [0.0, 10]
+    # eff_all_y1d: [0.0, 10]
     pt_migration_y1d: [0.9, 1.1]
 
   - <<: *defaults
-    enabled: true
+    enabled: false
     dataset: "LHC2611eff"
     mode: "group"
     runs: [
@@ -171,12 +171,12 @@ datasets:
     input:
       - "/home/wuct/MetaData/MC/PbPb/v0pT/26h11eff/train_822370/eff_map"
     outdir: "/home/wuct/MetaData/MC/PbPb/v0pT/26h11eff/train_822370/weights/group"
-    eff_all_z: [0.0, 10]
-    eff_all_y1d: [0.0, 10]
+    # eff_all_z: [0.0, 10]
+    # eff_all_y1d: [0.0, 10]
     pt_migration_y1d: [0.9, 1.1]
 
   - <<: *defaults
-    enabled: true
+    enabled: false
     dataset: "LHC2611eff"
     mode: "run_by_run"
     runs: [567905, 567911, 567912, 567925, 567927, 567939, 567966, 567967, 567986, 567999, 
@@ -191,8 +191,8 @@ datasets:
     input:
       - "/home/wuct/MetaData/MC/PbPb/v0pT/26h11eff/train_822370/eff_map"
     outdir: "/home/wuct/MetaData/MC/PbPb/v0pT/26h11eff/train_822370/weights/run_by_run"
-    eff_all_z: [0.0, 10]
-    eff_all_y1d: [0.0, 10]
+    # eff_all_z: [0.0, 10]
+    # eff_all_y1d: [0.0, 10]
     pt_migration_y1d: [0.9, 1.1]
 # ===+++++++++===================================================================================================
 # ===LHC2611eff ===================================================================================================
