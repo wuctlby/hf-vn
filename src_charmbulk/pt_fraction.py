@@ -28,7 +28,7 @@ import ROOT
 from utils_common import (bin_label, histogram, mean_pt_bins, open_yaml, run_directory,
                           write_covariance, write_object)
 from utils_label import PARTICLE_MASSES, SIDES
-from utils_pt_fraction import draw_fraction_canvas, read_corrected_yields
+from utils_pt_fraction import YIELD_HISTS, draw_fraction_canvas, read_corrected_yields
 from utils_log import elapsed, logger
 
 ROOT.gROOT.SetBatch(True)
@@ -156,19 +156,20 @@ def fit_spectrum(yields, errors, pTBins, method, Dmeson):
 
 
 # ── second layer: one range, read -> compute -> save ────────────────────
-def run_fraction(output, directory, cutvar_file, ptBins, method, Dmeson, selection):
+def run_fraction(output, directory, cutvar_file, ptBins, method, Dmeson, selection, source='prompt'):
     """Read one range's corrected yields, compute its pT-shape fraction, and save.
 
     ``method`` selects how the yield is turned into the fraction: ``data_driven``
     uses the corrected yield directly, ``tsallis`` / ``power_law`` use a ROOT-fitted
     binned-average model.  Everything is written under ``directory``.
     """
-    # read corrected total yield
-    tot, tot_err = read_corrected_yields(cutvar_file, ptBins)
-    write_object(output, directory, histogram('hCorrYieldTot', ptBins, tot, tot_err), 'hCorrYieldTot')
+    # read corrected yield (default: prompt)
+    hist_name = YIELD_HISTS[source]
+    yields, yield_errs = read_corrected_yields(cutvar_file, ptBins, source=source)
+    write_object(output, directory, histogram(hist_name, ptBins, yields, yield_errs), hist_name)
 
     # compute the pT-shape fraction by method
-    modelled_yields, yield_covariance, fit = fit_spectrum(tot, tot_err, ptBins, method, Dmeson)
+    modelled_yields, yield_covariance, fit = fit_spectrum(yields, yield_errs, ptBins, method, Dmeson)
     nPtBins = len(modelled_yields)
     total = modelled_yields.sum()
     if total <= 0:
@@ -202,22 +203,24 @@ def pt_fraction(config, model='charm_bulk'):
     """Compute corrected yields and pT-shape fractions for a regular or charm_bulk layout."""
     config = open_yaml(config)
     run = run_directory(config)
-    method = config['pt_fraction'].get('method', 'data_driven')
-    ptBins = config['ptbins']
+    pt_frac_cfg = config.get('pt_fraction') or {}
+    method = pt_frac_cfg.get('method', 'data_driven')
+    source = pt_frac_cfg.get('source', 'prompt')
+    ptBins = pt_frac_cfg.get('ptbins') or config['ptbins']
     Dmeson = config['Dmeson']
     output_directory = run / 'v0pT' / 'fraction' / method
     output_directory.mkdir(parents=True, exist_ok=True)
 
     with ROOT.TFile.Open(str(output_directory / 'fraction.root'), 'RECREATE') as output:
         if model == 'regular':
-            run_fraction(output, '', run / 'cutVar' / 'cutVar.root', ptBins, method, Dmeson, 'regular')
+            run_fraction(output, '', run / 'cutVar' / 'cutVar.root', ptBins, method, Dmeson, 'regular', source=source)
         elif model == 'charm_bulk':
             mean_edges = mean_pt_bins(config)
             for side in SIDES:
                 for low, high in zip(mean_edges[:-1], mean_edges[1:]):
                     label = bin_label(low, high, 100)
                     run_fraction(output, f'{side}/{label}', run / 'cutVar' / side / label / 'cutVar.root',
-                             ptBins, method, Dmeson, f'{side} {label}')
+                             ptBins, method, Dmeson, f'{side} {label}', source=source)
         else:
             raise ValueError(f'Unknown yield fraction model: {model}')
     out = output_directory / 'fraction.root'

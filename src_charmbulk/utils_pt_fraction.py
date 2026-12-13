@@ -3,25 +3,19 @@ import numpy as np
 import ROOT
 
 
-def read_corrected_yields(cutvar_file, ptBins, source='prompt'):
-    """Read corrected yields from one cutVar file (``prompt`` | ``fd`` | ``total``).
+YIELD_HISTS = {'prompt': 'hCorrYieldPrompt', 'nonprompt': 'hCorrYieldFD'}
 
-    ``prompt`` reads ``hCorrYieldPrompt``; ``fd`` reads ``hCorrYieldFD``; ``total``
-    sums prompt + feed-down with the correlated covariance (``hCovPromptFD``)
-    propagated into the errors.
-    """
-    if source not in ('prompt', 'fd', 'total'):
-        raise ValueError(f'Unknown corrected-yield source: {source!r}')
+
+def read_corrected_yields(cutvar_file, ptBins, source='prompt'):
+    """Read corrected yields (``prompt`` | ``nonprompt``) from one cutVar file."""
+    hist_name = YIELD_HISTS[source]
     nPtBins = len(ptBins) - 1
     with ROOT.TFile.Open(str(cutvar_file)) as source_file:
-        prompt = source_file.Get('hCorrYieldPrompt')
-        feeddown = source_file.Get('hCorrYieldFD')
-        cov = source_file.Get('hCovPromptFD')
-        if (source in ('prompt', 'total') and not prompt) or (source in ('fd', 'total') and not feeddown) or (source == 'total' and not cov):
-            raise KeyError(f'Missing corrected yields in {cutvar_file}')
-        ref = feeddown if source == 'fd' else prompt
-        n_actual = ref.GetNbinsX()
-        actual_binning = [ref.GetBinLowEdge(i) for i in range(1, n_actual + 2)]
+        hist = source_file.Get(hist_name)
+        if not hist:
+            raise KeyError(f'Missing {hist_name} in {cutvar_file}')
+        n_actual = hist.GetNbinsX()
+        actual_binning = [hist.GetBinLowEdge(i) for i in range(1, n_actual + 2)]
         start = next(
             (i for i in range(n_actual - nPtBins + 1)
              if np.allclose(actual_binning[i:i + nPtBins + 1], ptBins)),
@@ -30,22 +24,11 @@ def read_corrected_yields(cutvar_file, ptBins, source='prompt'):
         if start is None:
             raise ValueError(f'Corrected yield pT bins {actual_binning} do not contain {ptBins}')
         bins = range(start + 1, start + nPtBins + 1)
-        if source in ('prompt', 'fd'):
-            yields = np.array([ref.GetBinContent(i) for i in bins])
-            errors = np.array([ref.GetBinError(i) for i in bins])
-            if not np.isfinite(yields).all() or not np.isfinite(errors).all() or np.any(errors < 0):
-                raise ValueError(f'Invalid {source} corrected yields or errors')
-            return yields, errors
-        prompt_yields = np.array([prompt.GetBinContent(i) for i in bins])
-        feeddown_yields = np.array([feeddown.GetBinContent(i) for i in bins])
-        prompt_errors = np.array([prompt.GetBinError(i) for i in bins])
-        feeddown_errors = np.array([feeddown.GetBinError(i) for i in bins])
-        cov_values = np.array([cov.GetBinContent(i) for i in bins])
-    total = prompt_yields + feeddown_yields
-    variances = prompt_errors ** 2 + feeddown_errors ** 2 + 2 * cov_values
-    if not np.isfinite(total).all() or np.any(variances < -1e-8):
-        raise ValueError('Invalid corrected yields or covariance')
-    return total, np.sqrt(np.maximum(variances, 0))
+        yields = np.array([hist.GetBinContent(i) for i in bins])
+        errors = np.array([hist.GetBinError(i) for i in bins])
+    if not np.isfinite(yields).all() or not np.isfinite(errors).all() or np.any(errors < 0):
+        raise ValueError(f'Invalid {source} corrected yields or errors')
+    return yields, errors
 
 
 def draw_fraction_canvas(yield_hist, fraction_hist, method, selection):
