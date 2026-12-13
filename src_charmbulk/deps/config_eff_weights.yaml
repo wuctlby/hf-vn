@@ -1,13 +1,13 @@
 defaults: &defaults
   enabled: false
   particle: "Dzero"             # Dzero | Dplus | Ds
-  mc_inputs: []                 # raw O2 ROOT files or directories (all accumulated via list_files)
+  mc_inputs: []                 # input directories for MC (can be multiple)
   selections:
     - centrality: [30, 40]
     # - axis_ranges: {Y: [-0.8, 0.8]}
   outdir: "./weights"
   plots: true
-  pt: &pt_defaults
+  pt_weights: &pt_defaults
     enabled: true
     rebin: 1
     smooth: 100                 # 0 = off; >0 calls TH1::Smooth(n, "R") over supported bins only
@@ -22,14 +22,13 @@ defaults: &defaults
 weights:
   # --- Template: Pb-Pb 30-40% D0 (FONLL 5.5 TeV .root x TAMU) ---
   - <<: *defaults
-    enabled: false
+    enabled: true
     particle: "Dzero"
-    mc_inputs:
-      - "/home/wuct/MetaData/DATA/PbPb/2023/pass4/charmbulk/flook_full/mc"
+    mc_inputs: ["/home/wuct/MetaData/MC/PbPb/v0pT/26h11eff/eff/26h11_822370"]
     selections:
       - centrality: [30, 40]
-    outdir: "/home/wuct/ALICE/reps/hf-vn-dev/dev-v0pT/validation/flook/eff_weights/Dzero_3040"
-    pt:
+    outdir: "/home/wuct/MetaData/DATA/PbPb/v0pT/test/weights/Dzero_26h11_fonll_tamu"
+    pt_weights:
       <<: *pt_defaults
       model:
         name: "fonll"
@@ -50,7 +49,7 @@ weights:
     selections:
       - centrality: [30, 40]
     outdir: "/home/wuct/ALICE/reps/hf-vn-dev/dev-v0pT/validation/flook/eff_weights/Dzero_langevin"
-    pt:
+    pt_weights:
       <<: *pt_defaults
       model:
         name: "fonll"

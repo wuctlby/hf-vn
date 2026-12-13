@@ -164,31 +164,52 @@ class CharmBulkTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             normalize_particle('Dstar')
 
-        valid = SparseSpec('DATA', ('task/object',), ('A', 'B'), {'out': ('dir/object', ('B',))}, {'A': (0, 1)})
+        valid = SparseSpec('data', ('task/object',), ('A', 'B'), {'out': ('dir/object', ('B',))}, {'A': (0, 1)})
         self.assertEqual(valid.raw_axes, ('A', 'B'))
+        self.assertEqual(valid.prep, 'data')
+        self.assertEqual(valid.preprocessed, {'out': ('dir/object', ('B',))})
+        # Multi-level raw paths (Ds) are legal; clean single-level paths are legal too.
+        self.assertEqual(SparseSpec('mc', ('a/b/c',), ('A',), {'k': ('d/o', ('A',))}).raw_paths, ('a/b/c',))
         invalid_specs = [
-            dict(datatype='OTHER', raw_paths=('t/o',), raw_axes=('A',), derived={'k': ('d/o', ('A',))}),
-            dict(datatype='DATA', raw_paths=(), raw_axes=('A',), derived={'k': ('d/o', ('A',))}),
-            dict(datatype='DATA', raw_paths=('t/o',), raw_axes=('A', 'A'), derived={'k': ('d/o', ('A',))}),
-            dict(datatype='DATA', raw_paths=('t/o',), raw_axes=('A',), derived={}),
-            dict(datatype='DATA', raw_paths=('t/o',), raw_axes=('A', 'B'), derived={'k': ('d/o', ('B', 'C'))}),
-            dict(datatype='DATA', raw_paths=('t/o',), raw_axes=('A',), derived={'k': ('d/o', ('A', 'A'))}),
-            dict(datatype='DATA', raw_paths=('t/o',), raw_axes=('A',), derived={'k': ('d/o', ('A',))},
+            dict(prep='other', raw_paths=('t/o',), raw_axes=('A',), preprocessed={'k': ('d/o', ('A',))}),
+            dict(prep='data', raw_paths=(), raw_axes=('A',), preprocessed={'k': ('d/o', ('A',))}),
+            dict(prep='data', raw_paths=('/obj',), raw_axes=('A',), preprocessed={'k': ('d/o', ('A',))}),
+            dict(prep='data', raw_paths=('dir/',), raw_axes=('A',), preprocessed={'k': ('d/o', ('A',))}),
+            dict(prep='data', raw_paths=('a/../b',), raw_axes=('A',), preprocessed={'k': ('d/o', ('A',))}),
+            dict(prep='data', raw_paths=('t/o',), raw_axes=('A', 'A'), preprocessed={'k': ('d/o', ('A',))}),
+            dict(prep='data', raw_paths=('t/o',), raw_axes=(), preprocessed={'k': ('d/o', ('A',))}),
+            dict(prep='data', raw_paths=('t/o',), raw_axes=('A',), preprocessed={}),
+            dict(prep='data', raw_paths=('t/o',), raw_axes=('A', 'B'), preprocessed={'k': ('d/o', ('B', 'C'))}),
+            dict(prep='data', raw_paths=('t/o',), raw_axes=('A',), preprocessed={'k': ('d/o', ('A', 'A'))}),
+            dict(prep='data', raw_paths=('t/o',), raw_axes=('A',), preprocessed={'k': ('/o', ('A',))}),
+            dict(prep='data', raw_paths=('t/o',), raw_axes=('A',), preprocessed={'k': ('d/o', ())}),
+            dict(prep='data', raw_paths=('t/o',), raw_axes=('A',), preprocessed={'k': ('d/o', ('A',))},
                  category_cuts={'B': (0, 0)}),
-            dict(datatype='DATA', raw_paths=('t/o',), raw_axes=('A',), derived={'k': ('d/o', ('A',))},
+            dict(prep='data', raw_paths=('t/o',), raw_axes=('A',), preprocessed={'k': ('d/o', ('A',))},
                  category_cuts={'A': (2, 1)}),
+            dict(prep='data', raw_paths=('t/o',), raw_axes=('A', 'B'), preprocessed={'k': ('d/o', ('A',))},
+                 pinned_axes=('A',)),
+            dict(prep='data', raw_paths=('t/o',), raw_axes=('A', 'B'), preprocessed={'k': ('d/o', ('A',))},
+                 auto_resolve=True, pinned_axes=('A', 'A')),
+            dict(prep='data', raw_paths=('t/o',), raw_axes=('A', 'B'), preprocessed={'k': ('d/o', ('A',))},
+                 auto_resolve=True, pinned_axes=('Z',)),
         ]
         for kwargs in invalid_specs:
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
                 SparseSpec(**kwargs)
+        # category_cuts may legitimately start at 0
+        self.assertEqual(
+            SparseSpec('data', ('t/o',), ('A', 'B'), {'k': ('d/o', ('A',))}, {'A': (0, 1)}).category_cuts,
+            {'A': (0, 1)},
+        )
 
         for particle in ('Dzero', 'Dplus', 'Ds'):
             for name in ('RecoPrompt', 'RecoFD', 'GenPrompt', 'GenFD'):
                 spec = get_sparse_spec(name, particle)
-                self.assertEqual(spec.datatype, 'MC')
+                self.assertEqual(spec.prep, 'mc')
                 self.assertTrue(spec.auto_resolve)
-                _, derived_axes = spec.derived[name]
-                self.assertLessEqual(set(derived_axes), set(spec.raw_axes))
+                _, prep_axes = spec.preprocessed[name]
+                self.assertLessEqual(set(prep_axes), set(spec.raw_axes))
         self.assertEqual(get_sparse_spec('RecoPrompt', 'Dzero').category_cuts,
                          {'Origin': (2, 2), 'CandType': (1, 2)})
         self.assertEqual(get_sparse_spec('RecoRefl', 'Dzero').category_cuts, {'CandType': (3, 4)})
@@ -198,21 +219,26 @@ class CharmBulkTests(unittest.TestCase):
         self.assertTrue(get_sparse_spec('RecoPrompt', 'Ds').raw_paths[0].startswith('hf-task-ds/'))
         # Reco tables of D+/Ds have no Y axis, but their Gen tables do.
         for particle in ('Dplus', 'Ds'):
-            self.assertNotIn('Y', get_sparse_spec('RecoPrompt', particle).derived['RecoPrompt'][1])
-            self.assertIn('Y', get_sparse_spec('GenPrompt', particle).derived['GenPrompt'][1])
-            self.assertIn('Y', get_sparse_spec('GenFD', particle).derived['GenFD'][1])
+            self.assertNotIn('Y', get_sparse_spec('RecoPrompt', particle).preprocessed['RecoPrompt'][1])
+            self.assertIn('Y', get_sparse_spec('GenPrompt', particle).preprocessed['GenPrompt'][1])
+            self.assertIn('Y', get_sparse_spec('GenFD', particle).preprocessed['GenFD'][1])
         # DATA sparses are shared: every particle without its own definition inherits COMMON_SPECS.
         self.assertIs(get_sparse_spec('CharmBulk', 'Dplus'), get_sparse_spec('CharmBulk', 'Dzero'))
         self.assertIs(get_sparse_spec('Bulk', 'Ds'), get_sparse_spec('Bulk', 'Dzero'))
-        self.assertEqual(get_sparse_spec('CharmBulk', 'Dzero').datatype, 'DATA')
+        self.assertEqual(get_sparse_spec('CharmBulk', 'Dzero').prep, 'data')
+        self.assertEqual(get_sparse_spec('Bulk', 'Dzero').prep, 'bulk')
         self.assertFalse(get_sparse_spec('CharmBulk', 'Dzero').auto_resolve)
         bulk = get_sparse_spec('Bulk', 'Dzero')
-        self.assertEqual(set(bulk.derived), {'hMeanPtAxB', 'a_side', 'b_side'})
-        self.assertEqual(len(bulk.derived['hMeanPtAxB'][1]), 2)
-        self.assertEqual(len(bulk.derived['a_side'][1]), 3)
-        self.assertEqual(len(bulk.derived['b_side'][1]), 3)
+        self.assertEqual(set(bulk.preprocessed), {'hMeanPtAxB', 'a_side', 'b_side'})
+        self.assertEqual(len(bulk.preprocessed['hMeanPtAxB'][1]), 2)
+        self.assertEqual(len(bulk.preprocessed['a_side'][1]), 3)
+        self.assertEqual(len(bulk.preprocessed['b_side'][1]), 3)
         with self.assertRaises(ValueError):
             get_sparse_spec('NoSuchSparse', 'Dzero')
+        with self.assertRaises(TypeError):
+            get_sparse_spec(None, 'Dzero')
+        with self.assertRaises(TypeError):
+            get_sparse_spec(42, 'Dzero')
 
     def test_diff_axes_reports_missing_shifted_unexpected(self):
         self.assertEqual(diff_axes(('A', 'B'), {'A': 0, 'B': 1}), [])
@@ -234,7 +260,7 @@ class CharmBulkTests(unittest.TestCase):
         self.assertEqual(axes['Occ'], 11)
         self.assertEqual(axes['InteractionRate'], 12)
         self.assertEqual(unmatched, [])
-        self.assertTrue(set(get_sparse_spec('RecoFD', 'Dzero').derived['RecoFD'][1]) <= set(axes))
+        self.assertTrue(set(get_sparse_spec('RecoFD', 'Dzero').preprocessed['RecoFD'][1]) <= set(axes))
 
         axes, unmatched = resolve_axes_from_titles(D0_RECO_11_TITLES)
         self.assertEqual(axes['ScoreFD'], 1)
@@ -258,10 +284,11 @@ class CharmBulkTests(unittest.TestCase):
         self.assertEqual(axes['NTracksA'], 10)
         self.assertEqual(axes['NTracksB'], 11)
         self.assertEqual(axes['PtProduct'], 9)
-        self.assertEqual([index for index, _ in unmatched], [3])
+        self.assertEqual(axes['Sign'], 3)
+        self.assertEqual(unmatched, [])
 
-        self.assertEqual(get_sparse_spec('RecoFD', 'Dzero').derived['RecoFD'][0], 'RecoFD/hSparseRecoFD')
-        self.assertEqual(get_sparse_spec('CharmBulk', 'Dzero').derived['CharmBulk'][0], 'CharmBulk/hCharmBulk')
+        self.assertEqual(get_sparse_spec('RecoFD', 'Dzero').preprocessed['RecoFD'][0], 'RecoFD/hSparseRecoFD')
+        self.assertEqual(get_sparse_spec('CharmBulk', 'Dzero').preprocessed['CharmBulk'][0], 'CharmBulk/hCharmBulk')
 
     def test_duplicate_axis_goes_to_unmatched(self):
         axes, unmatched = resolve_axes_from_titles(['y', 'y'])
@@ -314,52 +341,194 @@ class CharmBulkTests(unittest.TestCase):
         self.assertEqual(axes['NTracksB'], 11)
         mock_logger.warning.assert_not_called()
 
-    def test_data_raw_core_title_conflict_raises(self):
-        titles = list(CHARM_BULK_TITLES)
-        titles[1], titles[2] = titles[2], titles[1]  # Pt and Centrality swapped
-        sparse = titled_sparse('hSwappedCore', titles)
-        with self.assertRaises(ValueError):
-            get_sparse(mocked_source(sparse), 'CharmBulk', 'Dzero')
+    def test_data_raw_subevent_latex_and_trks_titles(self):
+        charm_titles = [
+            'Inv. mass (GeV/#it{c}^{2})',
+            'Centrality',
+            '#it{p}_{T} (GeV/#it{c})',
+            'Sign',
+            'Bkg score',
+            'FD score',
+            'Eta',
+            'Mean #it{p}_{T} of tracks in subevent A (GeV/#it{c})',
+            'Mean #it{p}_{T} of tracks in subevent B (GeV/#it{c})',
+            'N_{trks} in subevent A',
+            'N_{trks} in subevent B',
+        ]
+        expected_charm = {
+            'Mass': 0, 'Cent': 1, 'Pt': 2, 'Sign': 3, 'ScoreBkg': 4, 'ScoreFD': 5,
+            'Eta': 6, 'MeanPtA': 7, 'MeanPtB': 8, 'NTracksA': 9, 'NTracksB': 10,
+        }
+        resolved, unmatched = resolve_axes_from_titles(charm_titles)
+        self.assertEqual(resolved, expected_charm)
+        self.assertEqual(unmatched, [])
 
-    def test_data_raw_noncore_title_conflict_only_warns(self):
-        titles = list(CHARM_BULK_TITLES)
-        titles[4], titles[5] = titles[5], titles[4]  # Bkg and FD scores swapped
-        sparse = titled_sparse('hSwappedScores', titles)
-        with patch('utils_thn.logger') as mock_logger:
-            _, axes = get_sparse(mocked_source(sparse), 'CharmBulk', 'Dzero')
-        self.assertEqual(axes['ScoreBkg'], 4)
-        self.assertEqual(axes['ScoreFD'], 5)
-        mock_logger.warning.assert_called()
+        charm_sparse = titled_sparse('hCharmBulkCorrelations', charm_titles)
+        result, axes = get_sparse(mocked_source(charm_sparse), 'CharmBulk', 'Dzero')
+        self.assertIs(result, charm_sparse)
+        self.assertEqual(axes, expected_charm)
 
-    def test_data_raw_undeclared_resolved_axis_only_warns(self):
-        titles = list(CHARM_BULK_TITLES)
-        titles[3] = 'y'  # resolves to Y, which is not declared in CharmBulk raw_axes
-        sparse = titled_sparse('hUndeclared', titles)
-        with patch('utils_thn.logger') as mock_logger:
-            _, axes = get_sparse(mocked_source(sparse), 'CharmBulk', 'Dzero')
-        self.assertEqual(axes['Sign'], 3)
-        mock_logger.warning.assert_called()
+        bulk_titles = [
+            'Centrality',
+            'Mean #it{p}_{T} of tracks in subevent A (GeV/#it{c})',
+            'Mean #it{p}_{T} of tracks in subevent B (GeV/#it{c})',
+            'N_{trks} in subevent A',
+            'N_{trks} in subevent B',
+        ]
+        bulk_sparse = titled_sparse('hMeanPtTrkAllColls', bulk_titles)
+        result, axes = get_sparse(mocked_source(bulk_sparse), 'Bulk', 'Dzero')
+        self.assertIs(result, bulk_sparse)
+        self.assertEqual(axes, {'Cent': 0, 'MeanPtA': 1, 'MeanPtB': 2, 'NTracksA': 3, 'NTracksB': 4})
+
+        dup_titles = list(charm_titles)
+        dup_titles[7] = '#it{p}_{T} (GeV/#it{c})'
+        with self.assertRaises(ValueError) as dup_ctx:
+            get_sparse(mocked_source(titled_sparse('hDupPt', dup_titles)), 'CharmBulk', 'Dzero')
+        self.assertIn('#it{p}_{T} (GeV/#it{c})', str(dup_ctx.exception))
+
+        missing_titles = list(charm_titles)
+        missing_titles[1] = 'Occupancy'
+        with self.assertRaises(ValueError) as miss_ctx:
+            get_sparse(mocked_source(titled_sparse('hMissCent', missing_titles)), 'CharmBulk', 'Dzero')
+        self.assertIn('Occupancy', str(miss_ctx.exception))
+        self.assertIn('titles=', str(miss_ctx.exception))
+
+    def test_data_raw_axes_follow_names_in_any_order(self):
+        names = tuple(reversed(get_sparse_spec('CharmBulk').raw_axes))
+        sparse = titled_sparse('named', [''] * len(names))
+        for index, variable in enumerate(names):
+            sparse.GetAxis(index).SetName(variable)
+        _, axes = get_sparse(mocked_source(sparse), 'CharmBulk')
+        self.assertEqual(axes, {name: index for index, name in enumerate(names)})
+
+    def test_data_legacy_axes_follow_physical_titles_in_any_order(self):
+        sparse = titled_sparse('legacy', CHARM_BULK_TITLES[::-1])
+        _, axes = get_sparse(mocked_source(sparse), 'CharmBulk')
+        self.assertEqual(axes['ScoreFD'], 6)
+        self.assertEqual(axes['Cent'], 10)
+        self.assertEqual(axes['MeanPtB'], 3)
+
+    def test_data_missing_or_duplicate_axis_raises(self):
+        for replacement in ('Occupancy', 'Centrality', ''):
+            titles = list(CHARM_BULK_TITLES)
+            titles[3] = replacement
+            with self.subTest(replacement=replacement), self.assertRaises(ValueError):
+                get_sparse(mocked_source(titled_sparse('hBroken', titles)), 'CharmBulk')
 
     def test_data_raw_wrong_ndim_raises(self):
         sparse = titled_sparse('hShort', CHARM_BULK_TITLES[:-1])
         with self.assertRaises(ValueError):
             get_sparse(mocked_source(sparse), 'CharmBulk', 'Dzero')
 
-    def test_preprocessed_axes_come_from_derived_spec(self):
-        titles = ['Centrality', 'y', '#it{p}_{T} (GeV/#it{c})', 'inv. mass (GeV/#it{c}^{2})',
-                  'BDT score non-prompt.', 'BDT score bkg.']  # deliberately shuffled
+    def test_preprocessed_axes_come_from_preprocessed_spec(self):
+        # Correct axis order: ScoreBkg, ScoreFD, Mass, Pt, Y, Cent.
+        titles = ['BDT score bkg.', 'BDT score non-prompt.', 'inv. mass (#pi K) (GeV/#it{c}^{2})',
+                  '#it{p}_{T} (GeV/#it{c})', 'y', 'Centrality']
         sparse = titled_sparse('hSparseRecoPrompt', titles)
         result, axes = get_sparse(mocked_source(sparse), 'RecoPrompt', 'Dzero', preprocessed=True)
         self.assertIs(result, sparse)
         self.assertEqual(axes, {'ScoreBkg': 0, 'ScoreFD': 1, 'Mass': 2, 'Pt': 3, 'Y': 4, 'Cent': 5})
+
+        # 1. Shuffled core axis titles are a hard error on preprocessed objects.
+        shuffled = list(titles)
+        shuffled[2], shuffled[3] = shuffled[3], shuffled[2]  # Mass and Pt swapped
+        with self.assertRaises(ValueError):
+            get_sparse(mocked_source(titled_sparse('hShuffledCore', shuffled)),
+                       'RecoPrompt', 'Dzero', preprocessed=True)
+
+        # 2. Swapping the two non-core score titles is a hard error too, unless the exact
+        #    'BDT score prompt.' slot is pinned into the ScoreFD position.
+        swapped = list(titles)
+        swapped[0], swapped[1] = swapped[1], swapped[0]
+        with self.assertRaises(ValueError):
+            get_sparse(mocked_source(titled_sparse('hSwappedScores', swapped)),
+                       'RecoPrompt', 'Dzero', preprocessed=True)
+
+        # 3. A repeated already-resolved title is ambiguous, both preprocessed and raw DATA.
+        duplicated = list(titles)
+        duplicated[4] = 'Centrality'  # second 'Centrality' instead of 'y'
+        with self.assertRaises(ValueError):
+            get_sparse(mocked_source(titled_sparse('hDupCent', duplicated)),
+                       'RecoPrompt', 'Dzero', preprocessed=True)
+        data_titles = list(CHARM_BULK_TITLES)
+        data_titles[1] = data_titles[2]  # second '#it{p}_{T}' instead of 'Centrality'
+        with self.assertRaises(ValueError):
+            get_sparse(mocked_source(titled_sparse('hDupPt', data_titles)), 'CharmBulk', 'Dzero')
+
+        # Replacing a required axis with another variable fails for both raw data and MC shards.
+        undeclared = list(titles)
+        undeclared[5] = 'Number of PV contributors'
+        with self.assertRaises(ValueError):
+            get_sparse(mocked_source(titled_sparse('hUndeclared', undeclared)),
+                       'RecoPrompt', 'Dzero', preprocessed=True)
+        raw_undeclared = list(CHARM_BULK_TITLES)
+        raw_undeclared[3] = 'Number of PV contributors'
+        with self.assertRaises(ValueError):
+            get_sparse(mocked_source(titled_sparse('hUndeclaredRaw', raw_undeclared)), 'CharmBulk')
 
     def test_preprocessed_ndim_mismatch_raises(self):
         sparse = titled_sparse('hSparseRecoPrompt', D0_RECO_13_TITLES[:5])
         with self.assertRaises(ValueError):
             get_sparse(mocked_source(sparse), 'RecoPrompt', 'Dzero', preprocessed=True)
 
+    def test_d0_2023_pinned_axes_preprocess_and_reload_roundtrip(self):
+        from utils_prep import process_file
+
+        # 5 bins give bin centres 0.1/0.3/0.5/0.7/0.9, which are exactly representable,
+        # so every filled coordinate lands in the intended bin without edge ambiguity.
+        nbins = 5
+        name = 'hBdtScoreVsMassVsPtVsPtBVsYVsOriginVsD0Type'
+        ndim = len(D0_RECO_11_TITLES)
+        low = array('d', [0.] * ndim)
+        high = array('d', [1.] * ndim)
+        low[4], high[4] = 0.0, 5.0      # Pt
+        low[6], high[6] = 0.0, 5.0      # CandType
+        low[8], high[8] = 0.0, 5.0      # Origin
+        low[10], high[10] = 0.0, 100.0  # Cent
+        sparse = ROOT.THnSparseD('unused', '', ndim, array('i', [nbins] * ndim), low, high)
+        sparse.SetName(name)
+        for index, title in enumerate(D0_RECO_11_TITLES):
+            sparse.GetAxis(index).SetTitle(title)
+
+        sparse.Fill(array('d', [0.1, 0.3, 0.7, 0.5, 1.5, 0.5, 0.5, 0.5, 1.5, 0.5, 30.0]))
+        self.assertEqual(sparse.GetNbins(), 1)
+
+        config = {'outdir': 'unused', 'ptbins': [1.0, 2.0, 3.0], 'Dmeson': 'Dzero'}
+        input_cfg = {'sparses': ['RecoPrompt']}
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            raw_path = base / 'AnalysisResults_0_0.root'
+            handle = ROOT.TFile.Open(str(raw_path), 'RECREATE')
+            directory_in_file = handle.mkdir('hf-task-d0')
+            directory_in_file.WriteTObject(sparse, name, 'Overwrite')
+            handle.Close()
+            ROOT.SetOwnership(sparse, True)
+
+            output_dir = base / 'preprocess'
+            process_file(config, input_cfg, raw_path, 'AnalysisResults_0_0', output_dir)
+
+            prepared = output_dir / 'mc' / 'pt_10_20' / 'jobs' / 'AnalysisResults_0_0.root'
+            self.assertTrue(prepared.is_file())
+            with ROOT.TFile.Open(str(prepared), 'READ') as handle:
+                loaded, axes = get_sparse(handle, 'RecoPrompt', 'Dzero', preprocessed=True)
+                self.assertEqual(axes, {'ScoreBkg': 0, 'ScoreFD': 1, 'Mass': 2, 'Pt': 3, 'Y': 4, 'Cent': 5})
+                self.assertEqual(loaded.GetNbins(), 1)
+                # ScoreFD carries the *filled raw axis 2* value (0.7), not the 0.3 of axis 1.
+                self.assertAlmostEqual(loaded.Projection(axes['ScoreFD']).GetMean(), 0.7, places=6)
+                self.assertAlmostEqual(loaded.Projection(axes['ScoreBkg']).GetMean(), 0.1, places=6)
+                self.assertAlmostEqual(loaded.Projection(axes['Cent']).GetMean(), 30.0, places=6)
+
+        # A sparse that really puts 'BDT score bkg.' into the ScoreFD slot must be rejected.
+        wrong_titles = ['BDT score bkg.', 'BDT score bkg.', 'inv. mass (#pi K) (GeV/#it{c}^{2})',
+                        '#it{p}_{T} (GeV/#it{c})', 'y', 'Centrality']
+        with self.assertRaises(ValueError):
+            get_sparse(mocked_source(titled_sparse('hWrongSlot', wrong_titles)),
+                       'RecoPrompt', 'Dzero', preprocessed=True)
+
     def test_preprocessed_bulk_bundle(self):
         joint = ROOT.TH2D('hMeanPtAxB', '', 4, 0, 1, 4, 0, 1)
+        joint.GetXaxis().SetName('MeanPtA')
+        joint.GetYaxis().SetName('MeanPtB')
         side_a = titled_sparse('hBulkA', ['MeanPtA', 'MeanPtB', 'NTracksB'])
         side_b = titled_sparse('hBulkB', ['MeanPtB', 'MeanPtA', 'NTracksA'])
         objects = {'Bulk/hMeanPtAxB': joint, 'Bulk/hBulkA': side_a, 'Bulk/hBulkB': side_b}
@@ -371,6 +540,89 @@ class CharmBulkTests(unittest.TestCase):
         self.assertEqual(axes['hMeanPtAxB'], {'MeanPtA': 0, 'MeanPtB': 1})
         self.assertEqual(axes['a_side'], {'MeanPtA': 0, 'MeanPtB': 1, 'NTracksB': 2})
         self.assertEqual(axes['b_side'], {'MeanPtB': 0, 'MeanPtA': 1, 'NTracksA': 2})
+
+    def test_preprocessed_bulk_bundle_real_o2_titles(self):
+        title_a = 'Mean pT of tracks in subevent A (GeV/#it{c})'
+        title_b = 'Mean pT of tracks in subevent B (GeV/#it{c})'
+        joint = ROOT.TH2D('hMeanPtAxB', '', 4, 0, 1, 4, 0, 1)
+        joint.GetXaxis().SetTitle(title_a)
+        joint.GetYaxis().SetTitle(title_b)
+        side_a = titled_sparse('hBulkA', [title_a, title_b, 'N_{tracks} in subevent B'])
+        side_b = titled_sparse('hBulkB', [title_b, title_a, 'N_{tracks} in subevent A'])
+        source = Mock()
+        source.Get.side_effect = {'Bulk/hMeanPtAxB': joint, 'Bulk/hBulkA': side_a, 'Bulk/hBulkB': side_b}.get
+        source.GetName.return_value = 'fake.root'
+        bundle, axes = get_sparse(source, 'Bulk', 'Dzero', preprocessed=True)
+        self.assertEqual(axes['hMeanPtAxB'], {'MeanPtA': 0, 'MeanPtB': 1})
+        self.assertEqual(axes['a_side'], {'MeanPtA': 0, 'MeanPtB': 1, 'NTracksB': 2})
+        self.assertEqual(axes['b_side'], {'MeanPtB': 0, 'MeanPtA': 1, 'NTracksA': 2})
+
+        # Swapped X/Y titles of the 2D projection: MeanPtA lands in slot 1 -> hard error.
+        swapped = ROOT.TH2D('hMeanPtAxB', '', 4, 0, 1, 4, 0, 1)
+        swapped.GetXaxis().SetTitle(title_b)
+        swapped.GetYaxis().SetTitle(title_a)
+        source = Mock()
+        source.Get.side_effect = {'Bulk/hMeanPtAxB': swapped, 'Bulk/hBulkA': side_a, 'Bulk/hBulkB': side_b}.get
+        source.GetName.return_value = 'fake.root'
+        with self.assertRaises(ValueError):
+            get_sparse(source, 'Bulk', 'Dzero', preprocessed=True)
+
+        # Wrong projection kind: a TH1D where a 2-axis TH2 is declared must fail.
+        flat = ROOT.TH1D('hMeanPtAxB', '', 4, 0, 1)
+        flat.GetXaxis().SetTitle(title_a)
+        source = Mock()
+        source.Get.side_effect = {'Bulk/hMeanPtAxB': flat, 'Bulk/hBulkA': side_a, 'Bulk/hBulkB': side_b}.get
+        source.GetName.return_value = 'fake.root'
+        with self.assertRaises(ValueError):
+            get_sparse(source, 'Bulk', 'Dzero', preprocessed=True)
+
+        # A missing b_side raises KeyError and resets the already-loaded side_a.
+        fresh_a = titled_sparse('hBulkA', [title_a, title_b, 'N_{tracks} in subevent B'])
+        fresh_a.Fill(array('d', [0.5, 0.5, 1.5]))
+        self.assertGreater(fresh_a.GetNbins(), 0)
+        source = Mock()
+        source.Get.side_effect = {'Bulk/hMeanPtAxB': joint, 'Bulk/hBulkA': fresh_a}.get
+        source.GetName.return_value = 'fake.root'
+        with self.assertRaises(KeyError):
+            get_sparse(source, 'Bulk', 'Dzero', preprocessed=True)
+        self.assertEqual(fresh_a.GetNbins(), 0)
+
+    def test_task_prep_validation_and_spec_alignment(self):
+        from utils_data_model import COMMON_SPECS, PARTICLE_SPECS
+        from utils_tasks import TASKS_CHARMBULK, TASKS_CHI2, Task
+
+        with self.assertRaises(ValueError):
+            Task('x', 'x.py', 'x', prep='bad')
+        self.assertIsNone(Task('x', 'x.py', 'x', prep=None).prep)
+        self.assertEqual(Task('x', 'x.py', 'x', prep='bulk').prep, 'bulk')
+
+        specs = dict(COMMON_SPECS)
+        for particle_specs in PARTICLE_SPECS.values():
+            specs.update(particle_specs)
+        aligned = 0
+        for task in TASKS_CHI2 + TASKS_CHARMBULK:
+            if task.prep is None:
+                continue
+            matching = {spec.prep for spec in specs.values()}
+            with self.subTest(task=task.name):
+                self.assertIn(task.prep, matching)
+                aligned += 1
+        self.assertGreater(aligned, 0)
+        # Bulk and CharmBulk consume the 'data'/'bulk' preprocessed trees; MC tasks consume 'mc'.
+        self.assertEqual(get_sparse_spec('Bulk', 'Dzero').prep, 'bulk')
+        self.assertEqual(get_sparse_spec('CharmBulk', 'Dzero').prep, 'data')
+        self.assertEqual(get_sparse_spec('RecoPrompt', 'Dzero').prep, 'mc')
+
+        self.assertEqual(
+            {t.name: t.prep for t in TASKS_CHI2 if t.prep is not None},
+            {'proj_data': get_sparse_spec('CharmBulk').prep,
+             'proj_mc': get_sparse_spec('RecoPrompt').prep})
+        self.assertEqual(
+            {t.name: t.prep for t in TASKS_CHARMBULK if t.prep is not None},
+            {'make_mean_pt_bins': get_sparse_spec('Bulk').prep,
+             'proj_bulk': get_sparse_spec('Bulk').prep,
+             'proj_data_charmbulk': get_sparse_spec('CharmBulk').prep,
+             'proj_mc_charmbulk': get_sparse_spec('RecoPrompt').prep})
 
     def test_apply_selections_scores(self):
         sparse = ROOT.THnSparseD('scores', '', 2, array('i', [10, 10]), array('d', [0, 0]), array('d', [1, 1]))
@@ -391,7 +643,7 @@ class CharmBulkTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             event_mean_pt(counts * 0, np.array([1., 3.]), np.array([2., 6.]))
 
-    def test_bulk_conditions_same_side_and_projects_opposite(self):
+    def test_bulk_conditions_opposite_side_and_measures_both_means(self):
         from utils_proj_data import proj_data_bulk
 
         # Preprocessed Bulk bundle returned by utils_proj_data.load_sparse('Bulk'):
@@ -421,10 +673,10 @@ class CharmBulkTests(unittest.TestCase):
                  patch('utils_proj_data.mean_pt_bins', return_value=[0, .5, 1]):
                 proj_data_bulk(config, process)
             with ROOT.TFile(str(base / 'projs' / 'proj_bulk' / 'proj_bulk.root'), 'READ') as output:
-                a = output.Get('a_side/pt_0_50/hMeanPtVsNTrk')
-                b = output.Get('b_side/pt_0_50/hMeanPtVsNTrk')
-                same_a = output.Get('a_side/pt_0_50/hMeanPtSame')
-                same_b = output.Get('b_side/pt_0_50/hMeanPtSame')
+                a = output.Get('a_side/pt_50_100/hMeanPtVsNTrk')
+                b = output.Get('b_side/pt_50_100/hMeanPtVsNTrk')
+                same_a = output.Get('a_side/pt_50_100/hMeanPtSame')
+                same_b = output.Get('b_side/pt_50_100/hMeanPtSame')
                 self.assertAlmostEqual(a.GetMean(1), .85)
                 self.assertAlmostEqual(a.GetMean(2), 7.5)
                 self.assertAlmostEqual(b.GetMean(1), .65)
@@ -433,6 +685,31 @@ class CharmBulkTests(unittest.TestCase):
                 self.assertAlmostEqual(same_b.GetMean(), .25)
                 self.assertEqual(same_a.Integral(), a.Integral())
                 self.assertEqual(same_b.Integral(), b.Integral())
+
+    def test_candidate_quantile_follows_opposite_side_and_explicit_diagnostic(self):
+        from utils_proj_data import proj_data_charmbulk
+
+        axes = {'MeanPtB': 0, 'Eta': 1, 'MeanPtA': 2, 'Mass': 3, 'Pt': 4}
+        sparse = ROOT.THnSparseD('cand', '', 5, array('i', [10] * 5),
+                                 array('d', [0, -1, 0, 1, 0]), array('d', [1, 1, 1, 2, 1]))
+        sparse.Fill(array('d', [.85, -.5, .15, 1.65, .5]), 2.)
+        sparse.Fill(array('d', [.85,  .5, .15, 1.85, .5]), 3.)
+        process = {'selections': {'y_ranges': [[-.8, -.2], [.2, .8]]}}
+        for diagnostic in (False, True):
+            config = {'ptbins': [0, 1]}
+            if diagnostic:
+                config['diagnostic_same_side_binning'] = True
+            a_bin, b_bin = ('pt_0_50', 'pt_50_100') if diagnostic else ('pt_50_100', 'pt_0_50')
+            with self.subTest(diagnostic=diagnostic), ROOT.TMemFile('projection.root', 'RECREATE') as output:
+                with patch('utils_proj_data.load_sparse', return_value=[(sparse, axes)]), \
+                     patch('utils_proj_data.mean_pt_bins', return_value=[0, .5, 1]):
+                    proj_data_charmbulk(config, process, None, output)
+                for side, selected, empty, count, mean in [('a_side', a_bin, b_bin, 2., .85),
+                                                           ('b_side', b_bin, a_bin, 3., .15)]:
+                    path = f'pt_0_10/{side}'
+                    self.assertEqual(output.Get(f'{path}/{selected}/hMassData').Integral(), count)
+                    self.assertEqual(output.Get(f'{path}/{empty}/hMassData').Integral(), 0.)
+                    self.assertAlmostEqual(output.Get(f'{path}/{selected}/hMeanPtOpposite').GetMean(), mean)
 
     def test_fit_with_nonpositive_ndf_produces_diagnostics(self):
         from mass_fit import fitter_core_histo
@@ -1335,5 +1612,236 @@ class CharmBulkTests(unittest.TestCase):
             # 4. Unknown task in --only fails fast
             with self.assertRaises(ValueError):
                 runner.run(str(cfg_path), workers=1, mode='test', only=['no_such_task'])
+
+    def test_mc_weights_load_and_project_pt(self):
+        import math
+        from utils_proj_mc import load_weights, project_pt
+
+        def make_sparse(name, spec_axes):
+            ndim = len(spec_axes)
+            nbins = array('i', [n for _, n, _, _ in spec_axes])
+            xmin = array('d', [lo for _, _, lo, _ in spec_axes])
+            xmax = array('d', [hi for _, _, _, hi in spec_axes])
+            sp = ROOT.THnSparseD(name, name, ndim, nbins, xmin, xmax)
+            sp.Sumw2()
+            axes_map = {}
+            for i, (axis_name, _, _, _) in enumerate(spec_axes):
+                sp.GetAxis(i).SetName(axis_name)
+                axes_map[axis_name] = i
+            return sp, axes_map
+
+        with tempfile.TemporaryDirectory() as directory:
+            w_path = Path(directory) / 'pt_weights.root'
+            with ROOT.TFile.Open(str(w_path), 'RECREATE') as wf:
+                specs = {
+                    'fonll/prompt/hPtWeight_cent':    ([0.0, 1.0, 2.0, 3.0], [1.0, 1.0, 1.0]),
+                    'fonll/prompt/hPtWeight_min':     ([0.0, 1.0, 2.0, 3.0], [7.0, 11.0, 13.0]),
+                    'fonll/nonprompt/hPtWeight_cent': ([0.0, 5.0, 10.0],     [1.0, 1.0]),
+                    'fonll/nonprompt/hPtWeight_min':  ([0.0, 5.0, 10.0],     [17.0, 19.0]),
+                    'TAMU/prompt/hPtWeight_cent':     ([0.0, 1.0, 2.0, 3.0], [2.0, 3.0, 5.0]),
+                    'TAMU/nonprompt/hPtWeight_cent':  ([0.0, 5.0, 10.0],     [10.0, 20.0]),
+                }
+                for path, (edges, vals) in specs.items():
+                    folder, hname = path.rsplit('/', 1)
+                    if not wf.GetDirectory(folder):
+                        wf.mkdir(folder, '', True)
+                    h = ROOT.TH1D(hname, hname, len(vals), np.asarray(edges, dtype='d'))
+                    for idx, val in enumerate(vals, 1):
+                        h.SetBinContent(idx, val)
+                    wf.GetDirectory(folder).WriteTObject(h, hname, 'Overwrite')
+
+            # 1. Disabled/empty config is a clean no-op
+            self.assertEqual(load_weights({}), {'prompt': {}, 'nonprompt': {}})
+            self.assertEqual(
+                load_weights({'mc_weights': {'pt': {'file': str(w_path), 'apply_prompt': False, 'apply_nonprompt': False}}}),
+                {'prompt': {}, 'nonprompt': {}},
+            )
+
+            # 2. Simultaneous prompt Pt + nonprompt PtBMoth loading (default TAMU/cent)
+            proc = {
+                'mc_weights': {
+                    'pt': {
+                        'file': str(w_path),
+                        'raa_model': 'TAMU',
+                        'variation': 'cent',
+                        'apply_prompt': True,
+                        'apply_nonprompt': True,
+                    },
+                },
+            }
+            weights = load_weights(proc)
+            self.assertEqual(set(weights['prompt']), {'Pt'})
+            self.assertEqual(set(weights['nonprompt']), {'PtBMoth'})
+
+            sp_prompt, ax_prompt = make_sparse('sp_prompt', [('Pt', 3, 0.0, 3.0), ('Y', 2, -1.0, 1.0)])
+            for _ in range(4):
+                sp_prompt.Fill(array('d', [0.5, 0.0]))
+            for _ in range(9):
+                sp_prompt.Fill(array('d', [1.5, 0.0]))
+
+            sp_fd, ax_fd = make_sparse('sp_fd', [('Pt', 3, 0.0, 3.0), ('PtBMoth', 2, 0.0, 10.0)])
+            for _ in range(2):
+                sp_fd.Fill(array('d', [0.5, 2.5]))  # PtBMoth=2.5 (w=10)
+            sp_fd.Fill(array('d', [0.5, 7.5]))      # PtBMoth=7.5 (w=20)
+            for _ in range(3):
+                sp_fd.Fill(array('d', [1.5, 7.5]))  # PtBMoth=7.5 (w=20)
+
+            sp_refl, ax_refl = make_sparse('sp_refl', [('Pt', 3, 0.0, 3.0)])
+            for _ in range(5):
+                sp_refl.Fill(array('d', [0.5]))
+
+            for name in ('RecoPrompt', 'GenPrompt'):
+                h_p = project_pt(sp_prompt, ax_prompt, name, weights)
+                self.assertAlmostEqual(h_p.GetBinContent(1), 8.0)
+                self.assertAlmostEqual(h_p.GetBinError(1), 4.0)
+                self.assertAlmostEqual(h_p.GetBinContent(2), 27.0)
+                self.assertAlmostEqual(h_p.GetBinError(2), 9.0)
+
+            for name in ('RecoFD', 'GenFD'):
+                h_fd = project_pt(sp_fd, ax_fd, name, weights)
+                # Uses ONLY PtBMoth (10, 20), NOT Prompt Pt weight (2, 3)!
+                self.assertAlmostEqual(h_fd.GetBinContent(1), 40.0)
+                self.assertAlmostEqual(h_fd.GetBinError(1), math.sqrt(600.0))
+                self.assertAlmostEqual(h_fd.GetBinContent(2), 60.0)
+                self.assertAlmostEqual(h_fd.GetBinError(2), math.sqrt(3.0) * 20.0)
+
+            h_refl = project_pt(sp_refl, ax_refl, 'RecoRefl', weights)
+            self.assertAlmostEqual(h_refl.GetBinContent(1), 5.0)
+            self.assertAlmostEqual(h_refl.GetBinError(1), math.sqrt(5.0))
+
+            # 3. raa_model: "" or "fonll" reads fonll/<flavour>/hPtWeight_<variation>
+            for raa_name in ('', 'fonll'):
+                w_fonll = load_weights({
+                    'mc_weights': {
+                        'pt': {
+                            'file': str(w_path),
+                            'raa_model': raa_name,
+                            'variation': 'min',
+                            'apply_prompt': True,
+                            'apply_nonprompt': True,
+                        },
+                    },
+                })
+                self.assertAlmostEqual(w_fonll['prompt']['Pt'].GetBinContent(1), 7.0)
+                self.assertAlmostEqual(w_fonll['nonprompt']['PtBMoth'].GetBinContent(1), 17.0)
+
+            # 5. Missing histogram / missing axis error paths
+            with self.assertRaises(KeyError):
+                load_weights({'mc_weights': {'pt': {'file': str(w_path), 'raa_model': 'NOPE', 'apply_prompt': True}}})
+            sp_no_ptb, ax_no_ptb = make_sparse('sp_no_ptb', [('Pt', 3, 0.0, 3.0)])
+            with self.assertRaises(ValueError):
+                project_pt(sp_no_ptb, ax_no_ptb, 'RecoFD', weights)
+
+            # 6. Out-of-range bin -> 0 + warning; bin-center lookup for mismatched width [0.5, 2.5]
+            sp_edge, ax_edge = make_sparse('sp_edge', [('Pt', 3, 0.5, 6.5)])  # [0.5, 2.5], [2.5, 4.5], [4.5, 6.5]
+            sp_edge.Fill(array('d', [1.5]))  # bin 1: [0.5, 2.5], center=1.5
+            sp_edge.Fill(array('d', [5.5]))  # bin 3: [4.5, 6.5], outside [0, 3]
+            with self.assertLogs('utils_log', level='WARNING') as cm:
+                h_edge = project_pt(sp_edge, ax_edge, 'RecoPrompt', weights)
+            self.assertAlmostEqual(h_edge.GetBinContent(1), 3.0)  # weight at center 1.5
+            self.assertAlmostEqual(h_edge.GetBinContent(3), 0.0)  # out-of-range -> 0
+            self.assertIn('outside weight range set to 0', '\n'.join(cm.output))
+
+            # 7. Active SetRange on Pt (simulating ptbin slice [1.0, 3.0]): cropped 'E' must map 'EO' indices accurately
+            set_range(sp_prompt, ax_prompt, 'Pt', [1.0, 3.0])
+            set_range(sp_fd, ax_fd, 'Pt', [1.0, 3.0])
+            h_p_slice = project_pt(sp_prompt, ax_prompt, 'RecoPrompt', weights)
+            h_fd_slice = project_pt(sp_fd, ax_fd, 'RecoFD', weights)
+            self.assertEqual(h_p_slice.GetNbinsX(), 2)
+            self.assertEqual(h_fd_slice.GetNbinsX(), 2)
+            self.assertAlmostEqual(h_p_slice.Integral(), 27.0)
+            self.assertAlmostEqual(h_fd_slice.Integral(), 60.0)
+
+    def test_runner_external_input_stats_mc_weights(self):
+        import os
+        import runner
+        from utils_runner import Fingerprinter
+
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            prep = base / 'preprocess'
+            main_dir = base / 'cutvar_test'
+            (main_dir / 'cutsets').mkdir(parents=True)
+            (main_dir / 'cutsets' / 'cutset_00.yml').write_text('x: 1\n', encoding='utf-8')
+            (main_dir / 'mean_pt_bins').mkdir(parents=True)
+            (main_dir / 'mean_pt_bins' / 'edges.yml').write_text('nbins: 2\n', encoding='utf-8')
+            w_path = base / 'pt_weights.root'
+            w_path.write_bytes(b'w_v1')
+            mc_f = prep / 'mc' / 'pt_10_20' / 'AnalysisResults_pt_10_20.root'
+            mc_f.parent.mkdir(parents=True, exist_ok=True)
+            mc_f.write_bytes(b'mc_v1')
+            (prep / 'mc' / 'meta.yaml').write_text("Pt:\n- 1.0\n- 2.0\n", encoding='utf-8')
+
+            cfg = {
+                'outdir': str(base),
+                'groups': 'charmbulk',
+                'Dmeson': 'Dzero',
+                'ptbins': [1.0, 2.0],
+                'operations': {},
+                'projections': {
+                    'proj_data_bulk': {'preprocessed': False, 'meanPtBins': 2},
+                    'proj_data_charmbulk': {'preprocessed': False},
+                    'proj_mc_charmbulk': {
+                        'preprocessed': False,
+                        'mc_weights': {
+                            'pt': {
+                                'file': str(w_path),
+                                'raa_model': 'TAMU',
+                                'variation': 'cent',
+                                'apply_prompt': True,
+                                'apply_nonprompt': False,
+                            },
+                        },
+                    },
+                },
+            }
+            wf = runner.build_workflow(cfg)
+            by_name = {t.name: t for t in wf}
+            fp = Fingerprinter(base / '.cache')
+
+            # 1. preprocessed=False still tracks active mc_weights file
+            ext_raw = fp._external_input_stats(by_name['proj_mc_charmbulk'], cfg)
+            self.assertEqual(len(ext_raw), 1)
+            self.assertIn(str(w_path.resolve()), ext_raw[0])
+
+            # Mutating weight file changes ONLY proj_mc_charmbulk hash
+            h0 = {n: fp.compute(by_name[n], cfg, by_name, main_dir)[0]
+                  for n in ('proj_mc_charmbulk', 'proj_data_charmbulk', 'proj_bulk', 'make_mean_pt_bins')}
+            w_path.write_bytes(b'w_v2_updated')
+            os.utime(w_path, ns=(w_path.stat().st_atime_ns, w_path.stat().st_mtime_ns + 1_000_000))
+            h1 = {n: fp.compute(by_name[n], cfg, by_name, main_dir)[0]
+                  for n in ('proj_mc_charmbulk', 'proj_data_charmbulk', 'proj_bulk', 'make_mean_pt_bins')}
+            self.assertNotEqual(h1['proj_mc_charmbulk'], h0['proj_mc_charmbulk'])
+            for other in ('proj_data_charmbulk', 'proj_bulk', 'make_mean_pt_bins'):
+                self.assertEqual(h1[other], h0[other])
+
+            # 2. preprocessed=True tracks BOTH preprocessed MC files and weight file
+            cfg_prep = {
+                **cfg,
+                'projections': {
+                    **cfg['projections'],
+                    'proj_mc_charmbulk': {
+                        **cfg['projections']['proj_mc_charmbulk'],
+                        'preprocessed': True,
+                    },
+                },
+            }
+            ext_prep = fp._external_input_stats(by_name['proj_mc_charmbulk'], cfg_prep)
+            self.assertEqual(len(ext_prep), 2)
+            self.assertTrue(any(str(w_path.resolve()) in s for s in ext_prep))
+            self.assertTrue(any(str(mc_f.resolve()) in s for s in ext_prep))
+
+            # 3. Inactive weights (both apply_prompt and apply_nonprompt False) ignore weight file
+            cfg_off = {
+                **cfg,
+                'projections': {
+                    **cfg['projections'],
+                    'proj_mc_charmbulk': {
+                        'preprocessed': False,
+                        'mc_weights': {'pt': {'file': str(w_path), 'apply_prompt': False, 'apply_nonprompt': False}},
+                    },
+                },
+            }
+            self.assertEqual(fp._external_input_stats(by_name['proj_mc_charmbulk'], cfg_off), [])
 if __name__ == '__main__':
     unittest.main()

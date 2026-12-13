@@ -8,6 +8,7 @@ from utils_common import bin_label, histogram, preprocessed_files
 from utils_data_model import get_sparse_spec
 from utils_label import SIDES
 from utils_list import list_files
+from utils_log import logger
 
 
 def load_mc(config, process, pt_index, cuts=None):
@@ -113,57 +114,94 @@ def load_mc(config, process, pt_index, cuts=None):
 
 
 def load_weights(process):
-    weights = {}
-    if process.get('ApplyPtWeightsD') and process.get('ApplyPtWeightsB'):
-        raise ValueError('D and B pT reweighting are alternative prescriptions')
-    for flag, key, name in (
-        ('ApplyPtWeightsD', 'Pt', 'hPtWeightsFONLLtimesTAMUDcent'),
-        ('ApplyPtWeightsB', 'PtBMoth', 'hPtWeightsFONLLtimesTAMUBcent'),
-    ):
-        if process.get(flag):
-            with ROOT.TFile.Open(str(process['PtWeightsFile']), 'READ') as source:
-                weight = source.Get(name)
-                if not weight:
-                    raise KeyError(f'{name} missing in {source.GetName()}')
-                weights[key] = weight.Clone()
-                weights[key].SetDirectory(0)
-    if process.get('ApplyBSpeciesWeights'):
-        weights['FlagBHad'] = process['Bspeciesweights']
+    """Load per-origin MC weights as {'prompt': {axis: obj}, 'nonprompt': {axis: obj}}."""
+    weights = {'prompt': {}, 'nonprompt': {}}
+    mc_weights = process.get('mc_weights') or {}
+
+    # pT shape weights from compute_eff_weights.py (pt_weights.root)
+    pt_cfg = mc_weights.get('pt') or {}
+    apply_prompt = bool(pt_cfg.get('apply_prompt', False))
+    apply_nonprompt = bool(pt_cfg.get('apply_nonprompt', False))
+    if apply_prompt or apply_nonprompt:
+        weight_path = pt_cfg['file']
+        raa_model = pt_cfg.get('raa_model', 'TAMU')
+        model_dir = str(raa_model).strip() if raa_model else 'fonll'
+        variation = str(pt_cfg.get('variation') or 'cent').strip()
+        with ROOT.TFile.Open(str(weight_path), 'READ') as source:
+            if not source or source.IsZombie():
+                raise OSError(f'Cannot open pT weights ROOT file: {weight_path}')
+            for enabled, flavour, axis_name in (
+                (apply_prompt, 'prompt', 'Pt'),
+                (apply_nonprompt, 'nonprompt', 'PtBMoth'),
+            ):
+                if not enabled:
+                    continue
+                hist_path = f'{model_dir}/{flavour}/hPtWeight_{variation}'
+                hist = source.Get(hist_path)
+                if not hist:
+                    raise KeyError(f'{hist_path!r} missing in {weight_path}')
+                cloned = hist.Clone(f'mcweight_{flavour}_{axis_name}')
+                cloned.SetDirectory(0)
+                weights[flavour][axis_name] = cloned
+
     return weights
 
 
 def project_pt(sparse, axes, name, weights):
-    if name == 'RecoRefl':
-        return sparse.Projection(axes['Pt'], 'E')  # reflection background: no pT reweighting
-    active = {key: value for key, value in weights.items()
-              if key == 'Pt' or name.endswith('FD')}
+    """Project Pt (1D), optionally applying per-origin weights (Prompt vs FD; RecoRefl unweighted)."""
+    if name in ('RecoPrompt', 'GenPrompt'):
+        active = (weights or {}).get('prompt') or {}
+    elif name in ('RecoFD', 'GenFD'):
+        active = (weights or {}).get('nonprompt') or {}
+    else:
+        active = {}
+
     if not active:
-        return sparse.Projection(axes['Pt'], 'E')
+        proj = sparse.Projection(axes['Pt'], 'E')
+        proj.SetDirectory(0)
+        return proj
+
     for variable in active:
         if variable not in axes:
             raise ValueError(f'{name} has no {variable} axis required for requested weights')
-    variables = ['Pt'] + [variable for variable in active if variable != 'Pt']
-    reduced = sparse.Projection(len(variables), array('i', [axes[v] for v in variables]), 'EO')
+
+    variables = ['Pt'] + [v for v in active if v != 'Pt']
+    reduced = sparse.Projection(len(variables), array('i', [axes[v] for v in variables]), 'E')
     try:
         result = sparse.Projection(axes['Pt'], 'E')
-        result.Reset()
+        result.SetDirectory(0)
+        result.Reset('ICES')
+        var_axes = [(variables.index(v), v, reduced.GetAxis(variables.index(v)), w) for v, w in active.items()]
         coordinates = array('i', [0] * len(variables))
+        n_out = 0
+
         for index in range(reduced.GetNbins()):
             content = reduced.GetBinContent(index, coordinates)
-            factor = 1.
-            for variable, weight in active.items():
-                position = variables.index(variable)
-                axis = reduced.GetAxis(position)
-                center = axis.GetBinCenter(coordinates[position])
-                if variable == 'FlagBHad':
-                    factor *= weight[int(round(center))]
+            if content == 0.0:
+                continue
+            factor = 1.0
+            for pos, variable, axis, weight in var_axes:
+                coord = coordinates[pos]
+                w_bin = weight.FindFixBin(axis.GetBinCenter(coord))
+                if coord < 1 or coord > axis.GetNbins() or w_bin < 1 or w_bin > weight.GetNbinsX():
+                    n_out += 1
+                    val = 0.0
                 else:
-                    factor *= weight.GetBinContent(weight.FindFixBin(center))
-            if not math.isfinite(factor) or factor < 0:
-                raise ValueError('Invalid MC weight')
+                    val = float(weight.GetBinContent(w_bin))
+                if not math.isfinite(val) or val < 0.0:
+                    raise ValueError(f'{name}/{variable}: invalid MC weight {val!r}')
+                factor *= val
+                if factor == 0.0:
+                    break
+            if factor == 0.0:
+                continue
             target = coordinates[0]
             result.SetBinContent(target, result.GetBinContent(target) + content * factor)
-            result.SetBinError(target, math.hypot(result.GetBinError(target), reduced.GetBinError(index) * factor))
+            err = math.sqrt(reduced.GetBinError2(index))
+            result.SetBinError(target, math.hypot(result.GetBinError(target), err * factor))
+
+        if n_out:
+            logger.warning('%s: %d populated sparse bin(s) outside weight range set to 0', name, n_out)
         return result
     finally:
         # Release temporary multi-axis THnSparse immediately on return or error

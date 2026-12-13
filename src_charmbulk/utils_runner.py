@@ -187,27 +187,37 @@ class Fingerprinter:
 
     @staticmethod
     def _external_input_stats(task, config):
-        """Stat-based metadata signature for preprocessed target inputs (bulk / data / mc / ...)."""
+        """Stat-based metadata signature for preprocessed targets and MC weight files."""
         if not task.prep:
             return []
         proc_keys = [k.split('.', 1)[1] for k in task.config_keys if k.startswith('projections.')]
         proc_cfg = (config.get('projections') or {}).get(proc_keys[0], {}) if proc_keys else {}
-        if proc_keys and not proc_cfg.get('preprocessed', False):
-            return []
 
-        target = task.prep
-        target_dir = preprocess_dir(config) / target
-        meta_path = target_dir / 'meta.yaml'
-        meta = (open_yaml(meta_path) or {}) if meta_path.is_file() else {}
-        is_pt_split = ('Pt' in meta) or any(target_dir.glob('pt_*'))
-        if is_pt_split:
-            ptbins = config['ptbins']
-            files = [
-                f for low, high in zip(ptbins[:-1], ptbins[1:])
-                for f in preprocessed_files(config, target, pt_range=(low, high))
-            ]
-        else:
-            files = preprocessed_files(config, target)
+        files = []
+        if not proc_keys or proc_cfg.get('preprocessed', False):
+            target = task.prep
+            target_dir = preprocess_dir(config) / target
+            meta_path = target_dir / 'meta.yaml'
+            meta = (open_yaml(meta_path) or {}) if meta_path.is_file() else {}
+            is_pt_split = ('Pt' in meta) or any(target_dir.glob('pt_*'))
+            if is_pt_split:
+                ptbins = config['ptbins']
+                files.extend(
+                    f for low, high in zip(ptbins[:-1], ptbins[1:])
+                    for f in preprocessed_files(config, target, pt_range=(low, high))
+                )
+            else:
+                files.extend(preprocessed_files(config, target))
+
+        if task.prep == 'mc':
+            mc_weights = proc_cfg.get('mc_weights') or {}
+            for block in mc_weights.values():
+                if not isinstance(block, dict):
+                    continue
+                weight_file = block.get('file')
+                active = block.get('apply_prompt') or block.get('apply_nonprompt') or block.get('enabled')
+                if weight_file and active:
+                    files.append(weight_file)
 
         stats = []
         for filepath in files:
